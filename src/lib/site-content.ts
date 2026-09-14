@@ -5,7 +5,7 @@
 // ═══════════════════════════════════════════════════════════
 
 export const DEFAULT_SITE_CONTENT: Record<string, string> = {
-  "home.hero.badge": "Jesus de Nazaré · Vitória/ES",
+  "home.hero.badge": "Jesus de Nazareth · Vitória/ES",
   "home.hero.title": "Troque serviços com",
   "home.hero.title_highlight": "gente do seu bairro",
   "home.hero.subtitle":
@@ -39,7 +39,7 @@ export const DEFAULT_SITE_CONTENT: Record<string, string> = {
 
   "home.depoimentos.title": "Quem já trocou 💬",
   "home.depoimentos.1.name": "Michelle A.",
-  "home.depoimentos.1.bairro": "Jesus de Nazaré",
+  "home.depoimentos.1.bairro": "Jesus de Nazareth",
   "home.depoimentos.1.text":
     "Troquei vídeos pro meu açaí por 3 semanas. Incrível demais!",
   "home.depoimentos.1.stars": "5",

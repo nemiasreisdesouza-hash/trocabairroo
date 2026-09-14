@@ -58,7 +58,7 @@ export const BAIRRO_OUTRO = "__outra_bairro__";
 
 export const BAIRROS_POR_CIDADE: Record<string, string[]> = {
   "Vitória": [
-    "Jesus de Nazaré",
+    "Jesus de Nazareth",
     "Ilha de Santa Maria",
     "Inhanguetá",
     "Goiabeiras",
