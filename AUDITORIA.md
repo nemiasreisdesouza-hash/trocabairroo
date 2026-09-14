@@ -644,3 +644,33 @@ canônico anti-manipulação, durações, extração de paymentId v2+legado,
 máquina de estados do webhook — idempotência, back_urls, títulos
 padrão, API do MP com fetch mockado, sem credenciais de servidor no
 bundle do client + invariantes dos rounds anteriores).
+
+---
+
+## 15. Correção 11 (2026-09-05) — grafia do bairro: "Nazaré" → "Nazareth"
+
+A pedido do proprietário, a grafia do bairro na home (e demais telas)
+passou de "Jesus de Nazaré" para "Jesus de Nazareth".
+
+- **Código (10 ocorrências):** `src/app/page.tsx` (fallback do chip da
+  home), `src/lib/site-content.ts` (badge da home + depoimento),
+  `src/lib/constants.ts` (lista de bairros de Vitória — dropdowns de
+  cadastro/anúncio/perfil), `src/lib/demo-store.ts` (4 — dados demo),
+  `supabase/schema.sql` (2 — seeds do site_content).
+- **Banco de produção (OBRIGATÓRIO rodar no SQL Editor do Supabase —
+  a home lê o badge da tabela `site_content`, onde a valor antigo
+  ainda está gravado):**
+  ```sql
+  update public.site_content
+     set value = replace(value, 'Nazaré', 'Nazareth'),
+         updated_at = now()
+   where value like '%Nazaré%';
+  ```
+  Opcional (nomes já gravados em perfis/anúncios — só se quiser
+  unificar também):
+  ```sql
+  update public.profiles set bairro = replace(bairro, 'Nazaré', 'Nazareth') where bairro like '%Nazaré%';
+  update public.ads      set bairro = replace(bairro, 'Nazaré', 'Nazareth') where bairro like '%Nazaré%';
+  ```
+
+Verificação: tsc --noEmit OK; build OK.

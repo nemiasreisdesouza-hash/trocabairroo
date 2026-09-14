@@ -1061,7 +1061,7 @@ export default function HomePage() {
               </h1>
               <p className="text-purple-200 text-sm mt-1 flex items-center gap-1">
                 <MapPin className="w-3.5 h-3.5" />
-                {user.bairro || "Jesus de Nazaré"} · {user.cidade || "Vitória"}/
+                {user.bairro || "Jesus de Nazareth"} · {user.cidade || "Vitória"}/
                 {user.uf || "ES"}
               </p>
 

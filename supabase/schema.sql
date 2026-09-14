@@ -875,7 +875,7 @@ $realtime_pub$;
 --    O site funciona mesmo com a tabela vazia (fallback em código).
 -- ─────────────────────────────────────────────────────────────
 insert into public.site_content (key, value) values
-  ('home.hero.badge',            'Jesus de Nazaré · Vitória/ES'),
+  ('home.hero.badge',            'Jesus de Nazareth · Vitória/ES'),
   ('home.hero.title',            'Troque serviços com'),
   ('home.hero.title_highlight',  'gente do seu bairro'),
   ('home.hero.subtitle',         'Sem dinheiro. Apenas **confiança**, parcerias e oportunidades.'),
@@ -902,7 +902,7 @@ insert into public.site_content (key, value) values
   ('home.porque.4.text',         'Via WhatsApp'),
   ('home.depoimentos.title',     'Quem já trocou 💬'),
   ('home.depoimentos.1.name',    'Michelle A.'),
-  ('home.depoimentos.1.bairro',  'Jesus de Nazaré'),
+  ('home.depoimentos.1.bairro',  'Jesus de Nazareth'),
   ('home.depoimentos.1.text',    'Troquei vídeos pro meu açaí por 3 semanas. Incrível demais!'),
   ('home.depoimentos.1.stars',   '5'),
   ('home.depoimentos.2.name',    'Carlos V.'),
