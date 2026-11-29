@@ -72,6 +72,7 @@ const RATE_LIMITS: Record<string, RateLimitConfig> = {
   general: { max: 200, windowMs: 60 * 1000, blockMs: 2 * 60 * 1000 }, // 200/min - compatível com prefetch Next.js
   login: { max: 20, windowMs: 15 * 60 * 1000, blockMs: 10 * 60 * 1000 }, // 20/15min - tolerância login/logout loop 5x
   register: { max: 10, windowMs: 60 * 60 * 1000, blockMs: 30 * 60 * 1000 }, // 10/h
+  passwordReset: { max: 6, windowMs: 15 * 60 * 1000, blockMs: 15 * 60 * 1000 }, // 6/15min
   proposeTrade: { max: 10, windowMs: 60 * 60 * 1000 },
   sendMessage: { max: 30, windowMs: 60 * 1000 },
   uploadImage: { max: 20, windowMs: 10 * 60 * 1000 },

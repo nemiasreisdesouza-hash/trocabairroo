@@ -112,8 +112,8 @@ export default function CadastroPage() {
       newErrors.nome = "Informe seu nome completo (nome e sobrenome)";
     if (!formData.email || !/^\S+@\S+\.\S+$/.test(formData.email))
       newErrors.email = "Email inválido";
-    if (!formData.senha || formData.senha.length < 6)
-      newErrors.senha = "Senha deve ter pelo menos 6 caracteres";
+    if (!formData.senha || formData.senha.length < 8)
+      newErrors.senha = "Senha deve ter pelo menos 8 caracteres";
     if (formData.senha !== formData.confirmarSenha)
       newErrors.confirmarSenha = "Senhas não conferem";
     if (!formData.whatsapp || !isValidPhone(formData.whatsapp))
@@ -260,7 +260,7 @@ export default function CadastroPage() {
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
                 <input
                   type={showPassword ? "text" : "password"}
-                  placeholder="Mínimo 6 caracteres"
+                  placeholder="Mínimo 8 caracteres"
                   value={formData.senha}
                   onChange={(e) => update("senha", e.target.value)}
                   className={`w-full border-2 rounded-2xl pl-10 pr-12 py-3 text-base focus:outline-none focus:border-purple-600 transition-colors ${

@@ -109,7 +109,19 @@ export default function LoginPage() {
           />
 
           <div className="flex flex-col gap-1">
-            <label className="text-sm font-semibold text-gray-700">Senha</label>
+            <div className="flex items-center justify-between">
+              <label className="text-sm font-semibold text-gray-700">Senha</label>
+              <Link
+                href={
+                  email.trim()
+                    ? `/esqueci-senha?email=${encodeURIComponent(email.trim())}`
+                    : "/esqueci-senha"
+                }
+                className="text-xs font-semibold text-purple-700 hover:text-purple-900 hover:underline"
+              >
+                Esqueci minha senha
+              </Link>
+            </div>
             <div className="relative">
               <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-gray-400" />
               <input

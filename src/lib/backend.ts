@@ -774,42 +774,118 @@ export async function register(data: RegisterInput): Promise<RegisterResult> {
 
   const sb = getSupabase();
   if (sb) {
-    const meta = {
-      nome: sanitized.nome,
-      whatsapp: sanitized.whatsapp,
-      cpf: sanitized.cpf,
-      uf: sanitized.uf,
-      cidade: sanitized.cidade,
-      bairro: sanitized.bairro,
-      tipo_perfil: sanitized.tipoPerfil,
-      categorias: sanitized.categorias,
-    };
-    const { data: authData, error } = await sb.auth.signUp({
-      email: sanitized.email,
-      password: sanitized.senha,
-      options: { data: meta },
-    });
-    if (error) throw new Error(translateAuthError(error.message));
-
-    if (!authData.session) {
-      // Projeto com confirmação de e-mail ativada
-      return { user: null, needsEmailConfirmation: true };
-    }
-
-    const profileValues = mapRegisterToProfile(sanitized);
-    const { data: profile, error: upErr } = await sb
-      .from("profiles")
-      .insert({ id: authData.user!.id, ...profileValues })
-      .select(
-        `id, nome, email, cpf, avatar_url, bio, uf, cidade, bairro, tipo_perfil,
+    const profileSelect = `id, nome, email, cpf, avatar_url, bio, uf, cidade, bairro, tipo_perfil,
          categorias, media_avaliacao, aprovacao, total_avaliacoes,
          trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, cover_path, role, ativo,
-         created_at, updated_at`
-      )
-      .single();
-    if (upErr) throw new Error("Erro ao criar perfil: " + upErr.message);
-    securityLog("auth_success", { userId: authData.user!.id, action: "register_supabase" }, "low");
-    return { user: mapProfile(profile), needsEmailConfirmation: false };
+         created_at, updated_at`;
+
+    // 1) Tenta criação via servidor com email_confirm: true (dispensa confirmar e-mail)
+    let useClientFallback = false;
+    try {
+      const apiRes = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sanitized),
+      });
+      const payload = await apiRes.json().catch(() => null);
+
+      if (apiRes.ok && payload?.ok) {
+        const { data: signInData, error: signInErr } =
+          await sb.auth.signInWithPassword({
+            email: sanitized.email,
+            password: sanitized.senha,
+          });
+        if (signInErr || !signInData.user) {
+          throw new Error(
+            signInErr?.message || "Conta criada, mas falhou ao iniciar sessão."
+          );
+        }
+        const { data: profile, error: pErr } = await sb
+          .from("profiles")
+          .select(profileSelect)
+          .eq("id", signInData.user.id)
+          .maybeSingle();
+        if (pErr || !profile) {
+          throw new Error("Erro ao carregar perfil criado");
+        }
+        securityLog(
+          "auth_success",
+          { userId: signInData.user.id, action: "register_supabase_autoconfirm" },
+          "low"
+        );
+        return { user: mapProfile(profile), needsEmailConfirmation: false };
+      }
+
+      if (payload?.fallback) {
+        useClientFallback = true;
+      } else if (!apiRes.ok) {
+        throw new Error(payload?.error || "Erro ao criar conta");
+      } else {
+        useClientFallback = true;
+      }
+    } catch (e) {
+      if (
+        e instanceof Error &&
+        !e.message.toLowerCase().includes("failed to fetch")
+      ) {
+        throw e;
+      }
+      useClientFallback = true;
+    }
+
+    if (useClientFallback) {
+      const meta = {
+        nome: sanitized.nome,
+        whatsapp: sanitized.whatsapp,
+        cpf: sanitized.cpf,
+        uf: sanitized.uf,
+        cidade: sanitized.cidade,
+        bairro: sanitized.bairro,
+        tipo_perfil: sanitized.tipoPerfil,
+        categorias: sanitized.categorias,
+      };
+      const { data: authData, error } = await sb.auth.signUp({
+        email: sanitized.email,
+        password: sanitized.senha,
+        options: { data: meta },
+      });
+      if (error) throw new Error(translateAuthError(error.message));
+
+      if (!authData.session) {
+        // Projeto sem SUPABASE_SERVICE_ROLE_KEY e com confirmação de e-mail ativada no painel
+        return { user: null, needsEmailConfirmation: true };
+      }
+
+      // Verifica se trigger on_auth_user_created já criou o perfil antes de inserir
+      const { data: existingProf } = await sb
+        .from("profiles")
+        .select(profileSelect)
+        .eq("id", authData.user!.id)
+        .maybeSingle();
+
+      if (existingProf) {
+        securityLog(
+          "auth_success",
+          { userId: authData.user!.id, action: "register_supabase" },
+          "low"
+        );
+        return { user: mapProfile(existingProf), needsEmailConfirmation: false };
+      }
+
+      const profileValues = mapRegisterToProfile(sanitized);
+      const { data: profile, error: upErr } = await sb
+        .from("profiles")
+        .insert({ id: authData.user!.id, ...profileValues })
+        .select(profileSelect)
+        .single();
+      if (upErr) throw new Error("Erro ao criar perfil: " + upErr.message);
+      securityLog(
+        "auth_success",
+        { userId: authData.user!.id, action: "register_supabase" },
+        "low"
+      );
+      return { user: mapProfile(profile), needsEmailConfirmation: false };
+    }
   }
 
   // DEMO
@@ -872,6 +948,123 @@ export async function logout(): Promise<void> {
     return;
   }
   setDemoSessionId(null);
+}
+
+const DEMO_RESET_KEY = "trocabairro:demo-reset-token";
+
+export async function requestPasswordReset(
+  email: string
+): Promise<{ mode: "supabase" | "demo"; demoResetUrl?: string }> {
+  const cleanEmail = email.toLowerCase().trim().slice(0, 255);
+  if (!/^\S+@\S+\.\S+$/.test(cleanEmail)) {
+    throw new Error("Informe um e-mail válido");
+  }
+
+  const rl = checkRateLimit("passwordReset", cleanEmail);
+  if (!rl.allowed) {
+    securityLog(
+      "rate_limit_hit",
+      { email: cleanEmail.slice(0, 3) + "***", action: "password_reset" },
+      "medium"
+    );
+    throw new Error("Muitas solicitações. Aguarde alguns minutos e tente novamente.");
+  }
+
+  const sb = getSupabase();
+  if (sb) {
+    const redirectTo =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/redefinir-senha`
+        : undefined;
+    const { error } = await sb.auth.resetPasswordForEmail(cleanEmail, {
+      redirectTo,
+    });
+    if (error) {
+      const msg = error.message.toLowerCase();
+      if (msg.includes("rate limit") || msg.includes("too many") || msg.includes("security purposes")) {
+        throw new Error("Aguarde alguns segundos antes de solicitar outro e-mail.");
+      }
+      if (msg.includes("failed to fetch")) {
+        throw new Error("Erro de rede ao enviar o e-mail. Verifique sua conexão.");
+      }
+      throw new Error("Não foi possível enviar o e-mail de recuperação: " + error.message);
+    }
+    return { mode: "supabase" };
+  }
+
+  // Modo Demo
+  const db = getDemoDB();
+  const user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
+  if (user) {
+    const token = crypto.randomUUID();
+    try {
+      localStorage.setItem(
+        DEMO_RESET_KEY,
+        JSON.stringify({
+          token,
+          email: cleanEmail,
+          expiresAt: Date.now() + 15 * 60 * 1000,
+        })
+      );
+    } catch {}
+    return {
+      mode: "demo",
+      demoResetUrl: `/redefinir-senha?demoToken=${encodeURIComponent(token)}`,
+    };
+  }
+  return { mode: "demo" };
+}
+
+export async function completePasswordReset(
+  newPassword: string,
+  demoToken?: string
+): Promise<void> {
+  const cleanPwd = newPassword.slice(0, 128);
+  if (cleanPwd.length < 8) {
+    throw new Error("A nova senha deve ter pelo menos 8 caracteres");
+  }
+
+  const sb = getSupabase();
+  if (sb) {
+    const { data: sessionData } = await sb.auth.getSession();
+    if (!sessionData.session) {
+      throw new Error("Link expirado ou inválido. Solicite uma nova recuperação de senha.");
+    }
+    const { error } = await sb.auth.updateUser({ password: cleanPwd });
+    if (error) {
+      const msg = error.message.toLowerCase();
+      if (msg.includes("different from the old")) {
+        throw new Error("A nova senha deve ser diferente da senha atual");
+      }
+      if (msg.includes("session") || msg.includes("expired") || msg.includes("invalid")) {
+        throw new Error("Link expirado ou inválido. Solicite uma nova recuperação de senha.");
+      }
+      throw new Error("Erro ao redefinir senha: " + error.message);
+    }
+    await sb.auth.signOut();
+    return;
+  }
+
+  // Modo Demo
+  if (!demoToken) {
+    throw new Error("Token de recuperação inválido ou expirado.");
+  }
+  let stored: { token: string; email: string; expiresAt: number } | null = null;
+  try {
+    const raw = localStorage.getItem(DEMO_RESET_KEY);
+    stored = raw ? JSON.parse(raw) : null;
+  } catch {}
+  if (!stored || stored.token !== demoToken || Date.now() > stored.expiresAt) {
+    throw new Error("Link de recuperação expirado. Solicite novamente.");
+  }
+  const db = getDemoDB();
+  const user = db.users.find((u) => u.email.toLowerCase() === stored!.email);
+  if (!user) throw new Error("Conta não encontrada");
+  user.senhaHash = demoHash(cleanPwd);
+  saveDemoDB(db);
+  try {
+    localStorage.removeItem(DEMO_RESET_KEY);
+  } catch {}
 }
 
 export type ProfilePatch = Partial<{
