@@ -97,7 +97,7 @@ function anonymizeLog(log: SecLog) {
 }
 
 export default function AdminPage() {
-  const { user, demoMode } = useAuth();
+  const { user, loading: authLoading, demoMode } = useAuth();
   const router = useRouter();
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [users, setUsers] = useState<AuthUser[]>([]);
@@ -177,6 +177,7 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) {
       router.push("/login");
       return;
@@ -186,7 +187,7 @@ export default function AdminPage() {
       return;
     }
     fetchAll();
-  }, [user, router, fetchAll]);
+  }, [user, authLoading, router, fetchAll]);
 
   const handleToggleUser = async (userId: string, currentStatus: boolean) => {
     try {

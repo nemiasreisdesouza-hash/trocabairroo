@@ -14,7 +14,7 @@ import * as backend from "@/lib/backend";
 import toast from "react-hot-toast";
 
 export default function EditarPerfilPage() {
-  const { user, refreshUser, applyUserUpdate } = useAuth();
+  const { user, loading: authLoading, refreshUser, applyUserUpdate } = useAuth();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -32,6 +32,7 @@ export default function EditarPerfilPage() {
   });
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) {
       router.push("/login");
       return;

@@ -22,7 +22,7 @@ export default function EditarAnuncioPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [adLoading, setAdLoading] = useState(true);
@@ -46,6 +46,7 @@ export default function EditarAnuncioPage({
   const [isUrgent, setIsUrgent] = useState(false);
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) {
       router.push("/login");
       return;
@@ -85,7 +86,7 @@ export default function EditarAnuncioPage({
         router.push("/dashboard");
       })
       .finally(() => setAdLoading(false));
-  }, [user, id, router]);
+  }, [user, authLoading, id, router]);
 
   const update = (field: string, value: string) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -191,7 +192,7 @@ export default function EditarAnuncioPage({
     }
   };
 
-  if (adLoading) {
+  if (authLoading || adLoading) {
     return (
       <div className="min-h-screen bg-[#FAF9FB] flex items-center justify-center">
         <div className="animate-spin w-8 h-8 border-4 border-purple-600 border-t-transparent rounded-full" />

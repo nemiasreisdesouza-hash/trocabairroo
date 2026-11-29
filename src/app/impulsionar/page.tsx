@@ -33,7 +33,7 @@ const planColors = {
 };
 
 export default function ImpulsionarPage() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const router = useRouter();
   const [myAds, setMyAds] = useState<MyAd[]>([]);
   const [selectedPlan, setSelectedPlan] = useState<Impulsionamento | null>(null);
@@ -47,6 +47,7 @@ export default function ImpulsionarPage() {
   }, []);
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) {
       router.push("/login");
       return;
@@ -55,7 +56,7 @@ export default function ImpulsionarPage() {
       .listUserAds(user.id)
       .then((ads) => setMyAds(ads.filter((a) => a.status === "ativo")))
       .catch(() => {});
-  }, [user, router]);
+  }, [user, authLoading, router]);
 
   const handleSelectPlan = (plano: Impulsionamento) => {
     setSelectedPlan(plano);

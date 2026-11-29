@@ -12,7 +12,7 @@ import type { DerivedNotification } from "@/lib/backend";
 import toast from "react-hot-toast";
 
 export default function NotificacoesPage() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const router = useRouter();
   const [notifications, setNotifications] = useState<DerivedNotification[]>([]);
   const [loading, setLoading] = useState(true);
@@ -35,6 +35,7 @@ export default function NotificacoesPage() {
   };
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) {
       router.push("/login");
       return;
@@ -46,7 +47,7 @@ export default function NotificacoesPage() {
         try { backend.markAllNotificationsRead(user.id); } catch {}
       }
     };
-  }, [user]);
+  }, [user, authLoading]);
 
   // Escuta realtime de notificações para atualizar badge em outras abas
   useEffect(() => {
@@ -83,6 +84,16 @@ export default function NotificacoesPage() {
     setNotifications(prev => prev.map(n => ({ ...n, unread: false })));
     toast.success("Todas marcadas como lidas ✓");
   };
+
+  if (authLoading) {
+    return (
+      <AppLayout>
+        <div className="min-h-[60vh] flex items-center justify-center">
+          <div className="animate-spin w-8 h-8 border-4 border-purple-600 border-t-transparent rounded-full" />
+        </div>
+      </AppLayout>
+    );
+  }
 
   if (!user) return null;
 
