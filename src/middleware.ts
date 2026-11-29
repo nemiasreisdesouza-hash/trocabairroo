@@ -35,6 +35,7 @@ const loginFailMap = new Map<string, { fails: number; last: number }>();
 const RATE_LIMITS: Record<string, { max: number; windowMs: number; blockMs?: number }> = {
   "/api/": { max: 200, windowMs: 60 * 1000, blockMs: 2 * 60 * 1000 }, // 200 req/min - navegação legítima + prefetch
   "/login": { max: 20, windowMs: 15 * 60 * 1000, blockMs: 10 * 60 * 1000 }, // 20 tentativas / 15min - tolerância login/logout loop
+  "/esqueci-senha": { max: 15, windowMs: 15 * 60 * 1000, blockMs: 10 * 60 * 1000 },
   "/cadastro": { max: 10, windowMs: 60 * 60 * 1000, blockMs: 30 * 60 * 1000 }, // 10 / hora
   "/anuncio/criar": { max: 20, windowMs: 10 * 60 * 1000 },
   "/perfil/editar": { max: 20, windowMs: 10 * 60 * 1000 },
