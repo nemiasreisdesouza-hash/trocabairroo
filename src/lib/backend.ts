@@ -951,6 +951,7 @@ export async function logout(): Promise<void> {
 }
 
 const DEMO_RESET_KEY = "trocabairro:demo-reset-token";
+const RECOVERY_REQUESTED_KEY = "trocabairro:recovery_requested_at";
 
 export async function requestPasswordReset(
   email: string
@@ -969,6 +970,12 @@ export async function requestPasswordReset(
     );
     throw new Error("Muitas solicitações. Aguarde alguns minutos e tente novamente.");
   }
+
+  try {
+    if (typeof window !== "undefined") {
+      localStorage.setItem(RECOVERY_REQUESTED_KEY, String(Date.now()));
+    }
+  } catch {}
 
   const sb = getSupabase();
   if (sb) {
@@ -1041,6 +1048,12 @@ export async function completePasswordReset(
       }
       throw new Error("Erro ao redefinir senha: " + error.message);
     }
+    try {
+      if (typeof window !== "undefined") {
+        localStorage.removeItem(RECOVERY_REQUESTED_KEY);
+        sessionStorage.removeItem("trocabairro:password_recovery");
+      }
+    } catch {}
     await sb.auth.signOut();
     return;
   }
@@ -1064,7 +1077,44 @@ export async function completePasswordReset(
   saveDemoDB(db);
   try {
     localStorage.removeItem(DEMO_RESET_KEY);
+    localStorage.removeItem(RECOVERY_REQUESTED_KEY);
+    sessionStorage.removeItem("trocabairro:password_recovery");
   } catch {}
+}
+
+export async function changePasswordAuthenticated(
+  newPassword: string,
+  userId?: string
+): Promise<void> {
+  const cleanPwd = newPassword.slice(0, 128);
+  if (cleanPwd.length < 8) {
+    throw new Error("A nova senha deve ter pelo menos 8 caracteres");
+  }
+
+  const sb = getSupabase();
+  if (sb) {
+    const { data: sessionData } = await sb.auth.getSession();
+    if (!sessionData.session) {
+      throw new Error("Sessão expirada. Faça login novamente.");
+    }
+    const { error } = await sb.auth.updateUser({ password: cleanPwd });
+    if (error) {
+      const msg = error.message.toLowerCase();
+      if (msg.includes("different from the old")) {
+        throw new Error("A nova senha deve ser diferente da senha atual");
+      }
+      throw new Error("Erro ao alterar senha: " + error.message);
+    }
+    return;
+  }
+
+  // Modo Demo
+  if (!userId) throw new Error("Usuário não autenticado");
+  const db = getDemoDB();
+  const user = db.users.find((u) => u.id === userId);
+  if (!user) throw new Error("Conta não encontrada");
+  user.senhaHash = demoHash(cleanPwd);
+  saveDemoDB(db);
 }
 
 export type ProfilePatch = Partial<{

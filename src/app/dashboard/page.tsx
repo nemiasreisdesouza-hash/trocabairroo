@@ -263,6 +263,7 @@ export default function DashboardPage() {
           {[
             { href: `/perfil/${user.id}`, icon: <Eye className="w-5 h-5 text-purple-600" />, label: "👁️ Ver meu perfil público" },
             { href: "/perfil/editar", icon: <Edit3 className="w-5 h-5 text-blue-600" />, label: "✏️ Editar perfil e foto" },
+            { href: "/perfil/editar#senha", icon: <Lock className="w-5 h-5 text-indigo-600" />, label: "🔐 Criar ou alterar senha" },
             { href: "/impulsionar", icon: <TrendingUp className="w-5 h-5 text-yellow-600" />, label: "🚀 Impulsionar anúncio" },
             { href: "/planos", icon: <Star className="w-5 h-5 text-green-600" />, label: "⭐ Planos e assinaturas" },
             {

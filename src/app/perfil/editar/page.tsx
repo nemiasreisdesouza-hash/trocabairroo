@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Camera } from "lucide-react";
+import { ArrowLeft, Camera, Lock, Eye, EyeOff } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
 import Button from "@/components/ui/Button";
 import { Input, Textarea, Select } from "@/components/ui/Input";
@@ -18,6 +18,10 @@ export default function EditarPerfilPage() {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [novaSenha, setNovaSenha] = useState("");
+  const [confirmarNovaSenha, setConfirmarNovaSenha] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
 
   const [formData, setFormData] = useState({
     nome: "",
@@ -137,6 +141,32 @@ export default function EditarPerfilPage() {
       toast.error(message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || savingPassword) return;
+    if (novaSenha.length < 8) {
+      toast.error("A nova senha deve ter pelo menos 8 caracteres");
+      return;
+    }
+    if (novaSenha !== confirmarNovaSenha) {
+      toast.error("As senhas não conferem");
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      await backend.changePasswordAuthenticated(novaSenha, user.id);
+      setNovaSenha("");
+      setConfirmarNovaSenha("");
+      toast.success("Nova senha salva com sucesso! 🔐");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Erro ao salvar nova senha";
+      toast.error(msg);
+    } finally {
+      setSavingPassword(false);
     }
   };
 
@@ -294,6 +324,58 @@ export default function EditarPerfilPage() {
         <Button onClick={handleSubmit} loading={loading} fullWidth size="lg">
           Salvar alterações ✅
         </Button>
+
+        {/* Seção: Criar / Alterar senha da conta */}
+        <form
+          id="senha"
+          onSubmit={handleChangePassword}
+          className="bg-white border border-purple-100 rounded-2xl p-4 shadow-sm flex flex-col gap-3 scroll-mt-20"
+        >
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-purple-700" />
+            <h2 className="font-black text-gray-900 text-base">
+              Criar ou alterar senha
+            </h2>
+          </div>
+          <p className="text-xs text-gray-500">
+            Defina uma nova senha de acesso (mínimo 8 caracteres) para entrar na sua conta.
+          </p>
+
+          <div className="relative">
+            <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+            <input
+              type={showNewPassword ? "text" : "password"}
+              placeholder="Nova senha (mínimo 8 caracteres)"
+              value={novaSenha}
+              onChange={(e) => setNovaSenha(e.target.value)}
+              autoComplete="new-password"
+              className="w-full border-2 border-gray-200 bg-white rounded-2xl pl-9 pr-10 py-2.5 text-sm text-gray-900 focus:outline-none focus:border-purple-600"
+            />
+            <button
+              type="button"
+              onClick={() => setShowNewPassword((v) => !v)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+            >
+              {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+
+          <div className="relative">
+            <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+            <input
+              type={showNewPassword ? "text" : "password"}
+              placeholder="Confirmar nova senha"
+              value={confirmarNovaSenha}
+              onChange={(e) => setConfirmarNovaSenha(e.target.value)}
+              autoComplete="new-password"
+              className="w-full border-2 border-gray-200 bg-white rounded-2xl pl-9 pr-4 py-2.5 text-sm text-gray-900 focus:outline-none focus:border-purple-600"
+            />
+          </div>
+
+          <Button type="submit" variant="outline" loading={savingPassword} fullWidth>
+            Salvar nova senha 🔐
+          </Button>
+        </form>
       </div>
     </div>
   );

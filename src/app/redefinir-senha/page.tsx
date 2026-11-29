@@ -20,11 +20,14 @@ function RedefinirSenhaContent() {
   const [showPassword, setShowPassword] = useState(false);
   const [checking, setChecking] = useState(true);
   const [sessionReady, setSessionReady] = useState(false);
+  const [accountEmail, setAccountEmail] = useState<string | null>(null);
   const [linkError, setLinkError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     let active = true;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribe: (() => void) | null = null;
 
     const verifyRecovery = async () => {
       const sb = getSupabase();
@@ -55,6 +58,18 @@ function RedefinirSenhaContent() {
           searchParams.get("error") ||
           hashParams.get("error");
 
+        // 1. Verifica primeiro se a sessão já foi estabelecida pelo cliente Supabase
+        // (ex.: detectSessionInUrl ou redirecionamento automático de PASSWORD_RECOVERY)
+        const { data: initial } = await sb.auth.getSession();
+        if (initial.session) {
+          if (active) {
+            setAccountEmail(initial.session.user?.email ?? null);
+            setSessionReady(true);
+            setChecking(false);
+          }
+          return;
+        }
+
         if (errDesc) {
           if (active) {
             setLinkError(
@@ -73,7 +88,10 @@ function RedefinirSenhaContent() {
 
         if (code) {
           const { error } = await sb.auth.exchangeCodeForSession(code);
-          if (error) throw error;
+          if (error) {
+            const { data: afterErr } = await sb.auth.getSession();
+            if (!afterErr.session) throw error;
+          }
         } else if (tokenHash && type === "recovery") {
           const { error } = await sb.auth.verifyOtp({
             token_hash: tokenHash,
@@ -91,6 +109,7 @@ function RedefinirSenhaContent() {
         const { data } = await sb.auth.getSession();
         if (data.session) {
           if (active) {
+            setAccountEmail(data.session.user?.email ?? null);
             setSessionReady(true);
             setChecking(false);
           }
@@ -106,16 +125,19 @@ function RedefinirSenhaContent() {
               event === "SIGNED_IN" ||
               event === "INITIAL_SESSION")
           ) {
+            setAccountEmail(session.user?.email ?? null);
             setSessionReady(true);
             setChecking(false);
           }
         });
+        unsubscribe = () => listener.subscription.unsubscribe();
 
-        setTimeout(async () => {
+        timeoutId = setTimeout(async () => {
           if (!active) return;
           const { data: retry } = await sb.auth.getSession();
           if (!active) return;
           if (retry.session) {
+            setAccountEmail(retry.session.user?.email ?? null);
             setSessionReady(true);
           } else {
             setLinkError(
@@ -123,8 +145,8 @@ function RedefinirSenhaContent() {
             );
           }
           setChecking(false);
-          listener.subscription.unsubscribe();
-        }, 1200);
+          unsubscribe?.();
+        }, 1800);
       } catch {
         if (active) {
           setLinkError(
@@ -138,6 +160,8 @@ function RedefinirSenhaContent() {
     verifyRecovery();
     return () => {
       active = false;
+      if (timeoutId) clearTimeout(timeoutId);
+      unsubscribe?.();
     };
   }, [demoToken, searchParams]);
 
@@ -216,6 +240,12 @@ function RedefinirSenhaContent() {
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+            {accountEmail && (
+              <div className="bg-purple-50 border border-purple-200 rounded-2xl px-4 py-3 text-xs text-purple-900">
+                Redefinindo senha da conta: <strong>{accountEmail}</strong>
+              </div>
+            )}
+
             <div className="flex flex-col gap-1">
               <label className="text-sm font-semibold text-gray-700">
                 Nova senha
