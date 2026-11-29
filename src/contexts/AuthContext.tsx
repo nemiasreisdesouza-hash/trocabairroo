@@ -8,6 +8,7 @@ import React, {
   useCallback,
 } from "react";
 import * as backend from "@/lib/backend";
+import { getSupabase } from "@/lib/supabase";
 import type { AuthUser } from "@/lib/types";
 import type { RegisterInput } from "@/lib/backend";
 
@@ -30,6 +31,19 @@ type AuthContextType = {
 const AuthContext = createContext<AuthContextType | null>(null);
 
 export const PROFILE_UPDATED_EVENT = "trocabairro:profile-updated";
+const RECOVERY_REQUESTED_KEY = "trocabairro:recovery_requested_at";
+const RECOVERY_MODE_KEY = "trocabairro:password_recovery";
+
+function isRecentRecoveryRequest(): boolean {
+  try {
+    const raw = localStorage.getItem(RECOVERY_REQUESTED_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && Date.now() - ts < 60 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -46,6 +60,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+
+    // Detecta retorno do link "Reset senha" do Supabase mesmo quando o Supabase
+    // redireciona para "/" (Site URL) em vez de "/redefinir-senha"
+    try {
+      const hash = window.location.hash || "";
+      const search = window.location.search || "";
+      const pathname = window.location.pathname || "/";
+      const isRecoveryUrl =
+        hash.includes("type=recovery") ||
+        search.includes("type=recovery") ||
+        (pathname === "/" && search.includes("code=") && isRecentRecoveryRequest());
+
+      if (isRecoveryUrl) {
+        sessionStorage.setItem(RECOVERY_MODE_KEY, "1");
+        if (pathname !== "/redefinir-senha") {
+          window.location.replace(`/redefinir-senha${search}${hash}`);
+          return () => {
+            active = false;
+          };
+        }
+      }
+    } catch {}
+
+    // Registra listener antes de getCurrentUser() para capturar PASSWORD_RECOVERY
+    const sb = getSupabase();
+    const authSubscription = sb?.auth.onAuthStateChange((event) => {
+      if (!active) return;
+      if (event === "PASSWORD_RECOVERY") {
+        try {
+          sessionStorage.setItem(RECOVERY_MODE_KEY, "1");
+        } catch {}
+        if (window.location.pathname !== "/redefinir-senha") {
+          window.location.replace("/redefinir-senha");
+          return;
+        }
+      }
+      if (event === "SIGNED_OUT") {
+        setUser(null);
+      } else if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+        refreshUser();
+      }
+    });
+
     // 🚨 LOADING À PROVA DE TUDO: try/catch/finally garante que
     // setLoading(false) roda OBRIGATORIAMENTE em qualquer cenário
     // (storage bloqueado, rede caindo, erro inesperado). O app
@@ -69,6 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener(PROFILE_UPDATED_EVENT, onProfileUpdated);
     return () => {
       active = false;
+      authSubscription?.data.subscription.unsubscribe();
       window.removeEventListener(PROFILE_UPDATED_EVENT, onProfileUpdated);
     };
   }, [refreshUser]);
