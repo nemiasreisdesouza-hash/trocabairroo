@@ -53,19 +53,43 @@ export function getPlanCatalogItem(plano: string): PaidPlanCatalogItem | null {
   return null;
 }
 
+export function getPlanDisplayName(plano: string): string {
+  switch (plano) {
+    case "experimente":
+      return "🌱 Plano Experimente";
+    case "conexao":
+      return "🚀 Plano Conexão";
+    case "expansao":
+      return "👑 Plano Expansão";
+    case "topo_feed":
+      return "🚀 Topo do Feed";
+    case "destaque":
+      return "⭐ Selo Destaque";
+    case "verificado":
+      return "✅ Profissional Verificado";
+    default:
+      return plano;
+  }
+}
+
 /**
  * Lê no servidor se há um gateway de pagamento real ativo e configurado.
  * Nunca expõe chaves secretas.
  */
-export function getPaymentGatewayStatus(): PaymentGatewayStatus {
+export function getPaymentGatewayStatus(overrides?: {
+  pixKey?: string | null;
+  pixReceiver?: string | null;
+}): PaymentGatewayStatus {
   const mpToken = (process.env.MERCADOPAGO_ACCESS_TOKEN || "").trim();
   const stripeKey = (process.env.STRIPE_SECRET_KEY || "").trim();
   const pixKey = (
+    overrides?.pixKey ||
     process.env.PIX_KEY ||
     process.env.NEXT_PUBLIC_PIX_KEY ||
     ""
   ).trim();
   const pixReceiver = (
+    overrides?.pixReceiver ||
     process.env.PIX_RECEIVER_NAME ||
     process.env.NEXT_PUBLIC_PIX_RECEIVER ||
     "TrocaES"

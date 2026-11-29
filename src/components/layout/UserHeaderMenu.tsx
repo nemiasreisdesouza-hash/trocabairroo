@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ChevronDown, User, Settings, Megaphone, Shield, LogOut } from "lucide-react";
+import { ChevronDown, User, Settings, Megaphone, CreditCard, Shield, LogOut } from "lucide-react";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import Avatar from "@/components/ui/Avatar";
 import { useAuth } from "@/contexts/AuthContext";
@@ -59,6 +59,11 @@ export default function UserHeaderMenu() {
       href: "/dashboard#anuncios",
       icone: <Megaphone className="w-4 h-4 text-purple-600" />,
       titulo: "Meus Anúncios",
+    },
+    {
+      href: "/pagamentos",
+      icone: <CreditCard className="w-4 h-4 text-emerald-600" />,
+      titulo: "Meus Pagamentos & PIX",
     },
     ...(user.role === "admin"
       ? [

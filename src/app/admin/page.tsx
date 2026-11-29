@@ -126,6 +126,9 @@ export default function AdminPage() {
   const [bannerType, setBannerType] = useState("info");
   const [bannerSaving, setBannerSaving] = useState(false);
   const [gatewayStatus, setGatewayStatus] = useState<PaymentGatewayStatus | null>(null);
+  const [pixKeyInput, setPixKeyInput] = useState("");
+  const [pixReceiverInput, setPixReceiverInput] = useState("TrocaES");
+  const [pixSaving, setPixSaving] = useState(false);
   const [grantUserId, setGrantUserId] = useState("");
   const [grantPlano, setGrantPlano] = useState("conexao");
   const [grantBusy, setGrantBusy] = useState(false);
@@ -157,6 +160,8 @@ export default function AdminPage() {
       setReports(rep);
       setBannerMessage(content["global.banner.message"] || "");
       setBannerType(content["global.banner.type"] || "info");
+      setPixKeyInput(content["payment.pix_key"] || gw?.pixKey || "");
+      setPixReceiverInput(content["payment.pix_receiver"] || gw?.pixReceiver || "TrocaES");
       setGatewayStatus(gw);
 
       // Security logs
@@ -297,6 +302,23 @@ export default function AdminPage() {
       toast.success("Solicitação recusada");
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Erro ao recusar");
+    }
+  };
+
+  const handleSavePixConfig = async () => {
+    setPixSaving(true);
+    try {
+      await backend.saveSiteContent({
+        "payment.pix_key": pixKeyInput.trim(),
+        "payment.pix_receiver": pixReceiverInput.trim() || "TrocaES",
+      });
+      const gw = await fetchPaymentGatewayStatus();
+      setGatewayStatus(gw);
+      toast.success("Chave PIX salva! Os usuários já podem copiar na área de Pagamentos.");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Erro ao salvar chave PIX");
+    } finally {
+      setPixSaving(false);
     }
   };
 
@@ -1094,6 +1116,35 @@ export default function AdminPage() {
                 {gatewayStatus?.gatewayActive
                   ? gatewayStatus.message
                   : "Nenhum gateway automático ativo (Mercado Pago / Stripe não configurados). Todas as solicitações pagas ficam como PENDENTE e só ativam quando liberadas por você aqui no Admin."}
+              </p>
+            </div>
+
+            {/* Configuração de Chave PIX Manual (exibida para usuários na área de Pagamentos) */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-emerald-100">
+              <p className="text-xs font-bold text-gray-800 mb-2">
+                🔑 Chave PIX exibida aos usuários (para copiar e pagar)
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={pixKeyInput}
+                  onChange={(e) => setPixKeyInput(e.target.value)}
+                  placeholder="Ex: 00.000.000/0001-00, e-mail, celular ou chave aleatória"
+                  className="flex-1 rounded-xl border border-gray-200 px-3 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  value={pixReceiverInput}
+                  onChange={(e) => setPixReceiverInput(e.target.value)}
+                  placeholder="Nome do favorecido (ex: TrocaES)"
+                  className="sm:w-48 rounded-xl border border-gray-200 px-3 py-2 text-xs"
+                />
+                <Button size="sm" onClick={handleSavePixConfig} loading={pixSaving}>
+                  Salvar PIX
+                </Button>
+              </div>
+              <p className="text-[11px] text-gray-500 mt-1.5">
+                Quando preenchida, a chave aparece automaticamente em <strong>/pagamentos</strong>, <strong>/planos</strong> e <strong>/impulsionar</strong> com botão de copiar.
               </p>
             </div>
 

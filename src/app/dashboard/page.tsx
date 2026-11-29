@@ -21,6 +21,7 @@ import {
   ThumbsUp,
   Archive,
   Lock,
+  CreditCard,
 } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
 import Badge from "@/components/ui/Badge";
@@ -44,6 +45,7 @@ export default function DashboardPage() {
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [pendingReview, setPendingReview] = useState<Trade | null>(null);
   const [tradeCounts, setTradeCounts] = useState({ ativas: 0, concluidas: 0 });
+  const [pendingPaymentsCount, setPendingPaymentsCount] = useState(0);
 
   useEffect(() => {
     if (authLoading) return;
@@ -55,10 +57,12 @@ export default function DashboardPage() {
       backend.listUserAds(user.id),
       backend.hasPendingReview(user.id),
       backend.listTrades(user.id, "todas"),
+      backend.listSubscriptions(user.id).catch(() => []),
     ])
-      .then(([ads, pending, trades]) => {
+      .then(([ads, pending, trades, subs]) => {
         setMyAds(ads);
         setPendingReview(pending);
+        setPendingPaymentsCount(subs.filter((s) => s.status === "pendente").length);
         setTradeCounts({
           ativas: trades.filter((t) =>
             ["pending", "accepted", "in_progress", "completed"].includes(t.status)
@@ -187,6 +191,26 @@ export default function DashboardPage() {
           </div>
         </div>
 
+        {/* Aviso: pagamentos aguardando confirmação */}
+        {pendingPaymentsCount > 0 && (
+          <Link
+            href="/pagamentos"
+            className="bg-amber-50 border border-amber-300 rounded-2xl p-4 mb-4 flex items-start gap-3"
+          >
+            <CreditCard className="w-6 h-6 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold text-amber-900 text-sm">
+                {pendingPaymentsCount === 1
+                  ? "Você tem 1 pagamento aguardando confirmação"
+                  : `Você tem ${pendingPaymentsCount} pagamentos aguardando confirmação`}
+              </p>
+              <p className="text-xs text-amber-800">
+                Ver status ou copiar chave PIX novamente →
+              </p>
+            </div>
+          </Link>
+        )}
+
         {/* Aviso: avaliação pendente bloqueia novas trocas */}
         {pendingReview && (
           <Link
@@ -241,13 +265,19 @@ export default function DashboardPage() {
             { href: "/perfil/editar", icon: <Edit3 className="w-5 h-5 text-blue-600" />, label: "✏️ Editar perfil e foto" },
             { href: "/impulsionar", icon: <TrendingUp className="w-5 h-5 text-yellow-600" />, label: "🚀 Impulsionar anúncio" },
             { href: "/planos", icon: <Star className="w-5 h-5 text-green-600" />, label: "⭐ Planos e assinaturas" },
+            {
+              href: "/pagamentos",
+              icon: <CreditCard className="w-5 h-5 text-emerald-600" />,
+              label: "💳 Meus pagamentos e PIX",
+              badge: pendingPaymentsCount > 0 ? `${pendingPaymentsCount} aguardando` : undefined,
+            },
             ...(user.role === "admin"
               ? [
                   { href: "/admin", icon: <Settings className="w-5 h-5 text-red-600" />, label: "Painel Admin" },
                   { href: "/admin/cms", icon: <Settings className="w-5 h-5 text-purple-600" />, label: "CMS (conteúdo do site)" },
                 ]
               : []),
-          ].map(({ href, icon, label }) => (
+          ].map(({ href, icon, label, badge }: { href: string; icon: React.ReactNode; label: string; badge?: string }) => (
             <Link
               key={href + label}
               href={href}
@@ -257,6 +287,7 @@ export default function DashboardPage() {
                 {icon}
               </div>
               <span className="font-semibold text-gray-800 flex-1">{label}</span>
+              {badge && <Badge variant="yellow">{badge}</Badge>}
               <ChevronRight className="w-4 h-4 text-gray-400" />
             </Link>
           ))}

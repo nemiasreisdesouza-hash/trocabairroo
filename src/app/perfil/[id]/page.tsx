@@ -21,13 +21,16 @@ import Avatar from "@/components/ui/Avatar";
 import Badge from "@/components/ui/Badge";
 import StarRating from "@/components/ui/StarRating";
 import Button from "@/components/ui/Button";
+import Modal from "@/components/ui/Modal";
+import PixCopyBox from "@/components/payments/PixCopyBox";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import AdThumb from "@/components/ads/AdThumb";
 import { useAuth } from "@/contexts/AuthContext";
 import { timeAgo } from "@/lib/utils";
 import AppLayout from "@/components/layout/AppLayout";
 import * as backend from "@/lib/backend";
-import { requestPaidFeature } from "@/lib/payment-client";
+import { fetchPaymentGatewayStatus, requestPaidFeature } from "@/lib/payment-client";
+import type { PaymentGatewayStatus } from "@/lib/payments";
 import type { AuthUser, ReviewWithReviewer } from "@/lib/types";
 import toast from "react-hot-toast";
 
@@ -46,6 +49,8 @@ export default function PerfilPage({ params }: { params: Promise<{ id: string }>
 
   // 🎫 Passe do selo (cálculo fora do render)
   const [ativandoSelo, setAtivandoSelo] = useState(false);
+  const [pendingSeloSubId, setPendingSeloSubId] = useState<string | null>(null);
+  const [gatewayStatus, setGatewayStatus] = useState<PaymentGatewayStatus | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [seloInfo, setSeloInfo] = useState<{ dias: number; data: string } | null>(null);
   // Slim Partner: cover upload + remove
@@ -128,16 +133,21 @@ export default function PerfilPage({ params }: { params: Promise<{ id: string }>
     if (!user || !profile) return;
     setAtivandoSelo(true);
     try {
-      const outcome = await requestPaidFeature(user.id, "verificado");
+      const [outcome, gw] = await Promise.all([
+        requestPaidFeature(user.id, "verificado"),
+        fetchPaymentGatewayStatus(),
+      ]);
       if (outcome.kind === "redirected") return;
 
+      setGatewayStatus(gw);
       await refreshUser();
       setReloadKey((k) => k + 1);
       if (outcome.kind === "activated") {
         toast.success("Selo ativado! ✅ Válido por 30 dias.");
       } else {
+        setPendingSeloSubId(outcome.subscriptionId);
         toast.success(
-          "Solicitação registrada (PENDENTE)! O selo será ativado após pagamento ou liberação pelo Administrador."
+          "Solicitação registrada! Copie a chave PIX ou acompanhe em Meus Pagamentos."
         );
       }
     } catch (err: unknown) {
@@ -675,6 +685,40 @@ export default function PerfilPage({ params }: { params: Promise<{ id: string }>
           )}
         </div>
       </div>
+
+      <Modal
+        isOpen={!!pendingSeloSubId}
+        onClose={() => setPendingSeloSubId(null)}
+        title="Aguardando pagamento ⏳"
+        size="sm"
+      >
+        <div className="flex flex-col gap-4">
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-900 leading-relaxed">
+            Sua solicitação para o <strong>Selo Profissional Verificado (30 dias)</strong> foi registrada e está <strong>aguardando pagamento</strong>.
+          </div>
+          <PixCopyBox
+            pixKey={gatewayStatus?.pixKey}
+            pixReceiver={gatewayStatus?.pixReceiver}
+            valor={29.9}
+            referenceId={pendingSeloSubId}
+            copyLabel="Copiar chave PIX"
+          />
+          <div className="flex flex-col gap-2">
+            <Button
+              onClick={() => {
+                setPendingSeloSubId(null);
+                router.push("/pagamentos");
+              }}
+              fullWidth
+            >
+              Ir para Meus Pagamentos 💳
+            </Button>
+            <Button variant="outline" onClick={() => setPendingSeloSubId(null)} fullWidth>
+              Fechar
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </AppLayout>
   );
 }
