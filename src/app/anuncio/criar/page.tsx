@@ -192,7 +192,7 @@ export default function CriarAnuncioPage() {
           const result = await backend.uploadAdImageWithCleanup(img.file, user.id, adId);
           uploadResults.push({ success: result.success, urlLen: result.url?.length, urlPrefix: result.url?.slice(0,30), path: result.path, error: result.error });
           // Valida url: data:image/ ou https://
-          if (!result.success || !result.url || !(result.url.startsWith('data:image/') || result.url.startsWith('https://') || result.url.startsWith('http://'))) {
+          if (!result.success || !result.url || !(result.url.startsWith('data:image/') || result.url.startsWith('https://') || result.url.startsWith('http://') || (result.url.startsWith('/') && !result.url.startsWith('//')))) {
             throw new Error(result.error || "Falha ao enviar foto - URL inválida. Tente JPG menor.");
           }
           urls.push(result.url);
@@ -219,7 +219,7 @@ export default function CriarAnuncioPage() {
         console.log('[AD-IMAGE-DEBUG] savedAdImages', { savedImagesLen: saved?.images?.length, firstPrefix: saved?.images?.[0]?.slice(0,30) });
         console.info('[AD-IMG-PROOF]', { adId: finalAdId, imagesLen: saved?.images?.length, firstPrefix: saved?.images?.[0]?.slice(0,30) });
 
-        if (!saved?.images?.[0] || !(saved.images[0].startsWith('data:image/') || saved.images[0].startsWith('https://'))) {
+        if (!saved?.images?.[0] || !(saved.images[0].startsWith('data:image/') || saved.images[0].startsWith('https://') || saved.images[0].startsWith('http://') || (saved.images[0].startsWith('/') && !saved.images[0].startsWith('//')))) {
           throw new Error('PERSIST_IMAGES_FAILED: getAdById().images[0] não é data:image/ ou https:// - persistência falhou');
         }
 
@@ -247,11 +247,16 @@ export default function CriarAnuncioPage() {
       router.push(`/perfil/${user.id}`);
       router.refresh();
     } catch (err: unknown) {
-      // Se falhou após criar ad, remove órfão para não deixar placeholder cinza
+      // Se falhou após subir imagens ou criar ad, limpa órfãos para não desperdiçar espaço
       if (createdAdId) {
         try {
           await backend.deleteAd(user.id, createdAdId);
-        } catch {}
+        } catch {
+          try {
+            const storage = await import("@/lib/storage");
+            await storage.deleteAllAdImages(user.id, createdAdId);
+          } catch {}
+        }
       }
       const message = err instanceof Error ? err.message : "Erro ao criar anúncio";
       console.error('[AD-IMG-PROOF] FAILED', { error: message, adId: createdAdId });

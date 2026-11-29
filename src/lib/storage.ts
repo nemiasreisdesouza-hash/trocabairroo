@@ -5,7 +5,7 @@
 // Limpeza automática, prevenção de órfãos, IDOR, path traversal
 // Auditoria Fase 1 + melhorias cirúrgicas aplicadas
 // ═══════════════════════════════════════════════════════════
-import { getSupabase, isSupabaseConfigured } from "./supabase";
+import { getSupabase, getSupabaseAdmin, isSupabaseConfigured } from "./supabase";
 import {
   validateImageFile,
   checkRateLimit,
@@ -494,7 +494,12 @@ export async function deleteAllAdImages(
       for (const p of existingPaths) {
         try {
           const sanitized = sanitizeStoragePath(p);
-          if (sanitized.startsWith(`${userId}/${adId}/`)) {
+          const segments = sanitized.split("/").filter(Boolean);
+          // Permite paths da pasta do anúncio (${userId}/${adId}/...) e paths legados (${userId}/${file})
+          const isAdFolderPath = sanitized.startsWith(`${userId}/${adId}/`);
+          const isLegacyUserFilePath =
+            segments.length === 2 && segments[0] === userId;
+          if (isAdFolderPath || isLegacyUserFilePath) {
             if (!pathsToDelete.includes(sanitized))
               pathsToDelete.push(sanitized);
           } else {
@@ -1064,51 +1069,80 @@ export async function cleanupOrphanedFiles(): Promise<CleanupResult> {
     }
   }
 
-  const sb = getSupabase();
+  // [POLÍTICA DE PERMANÊNCIA] Cron cleanup NUNCA deve rodar com cliente anon (RLS oculta anúncios pausados/arquivados/pendentes).
+  // Exige SUPABASE_SERVICE_ROLE_KEY para enxergar 100% das publicações de todos os status.
+  const sb = getSupabaseAdmin();
   if (!sb) {
-    result.errors.push("Supabase não configurado (modo demo)");
-    result.success = false;
+    result.errors.push(
+      "Cleanup ignorado com segurança: SUPABASE_SERVICE_ROLE_KEY não configurada no servidor. Nenhuma imagem foi removida."
+    );
     return result;
+  }
+
+  // Helper de paginação completa no DB (evita corte em 1000 linhas)
+  async function fetchAllRows<T>(
+    table: string,
+    columns: string
+  ): Promise<T[]> {
+    const all: T[] = [];
+    const pageSize = 1000;
+    let from = 0;
+    while (true) {
+      const { data, error } = await sb!
+        .from(table)
+        .select(columns)
+        .range(from, from + pageSize - 1);
+      if (error) {
+        throw new Error(`Erro ao buscar ${table}: ${error.message}`);
+      }
+      const rows = (data ?? []) as T[];
+      all.push(...rows);
+      if (rows.length < pageSize) break;
+      from += pageSize;
+      if (from > 100000) break;
+    }
+    return all;
   }
 
   // ── 1. ADS ──
   try {
-    const { data: ads, error: adsError } = await sb
-      .from("ads")
-      .select("id, user_id");
-    if (adsError) throw new Error(`Erro ao buscar ads: ${adsError.message}`);
-
-    const { data: adImages, error: imgError } = await sb
-      .from("ad_images")
-      .select("image_url");
-    if (imgError) throw new Error(`Erro ao buscar ad_images: ${imgError.message}`);
-
-    let adsImagesColumn: { id: string; images: string[] }[] = [];
+    let adsRows: { id: string; user_id: string; images?: string[] }[] = [];
     try {
-      const { data, error } = await sb.from("ads").select("id, images");
-      if (!error && data) adsImagesColumn = data as any;
-    } catch {}
+      adsRows = await fetchAllRows<{ id: string; user_id: string; images?: string[] }>(
+        "ads",
+        "id, user_id, images"
+      );
+    } catch {
+      adsRows = await fetchAllRows<{ id: string; user_id: string }>(
+        "ads",
+        "id, user_id"
+      );
+    }
 
+    const adImagesRows = await fetchAllRows<{ image_url: string }>(
+      "ad_images",
+      "image_url"
+    );
+
+    const existingAdIds = new Set<string>(adsRows.map((a) => a.id));
     const validAdPaths = new Set<string>();
 
-    for (const img of adImages ?? []) {
-      const p = extractStoragePathFromUrl((img as any).image_url, "ads");
+    for (const img of adImagesRows) {
+      const p = extractStoragePathFromUrl(img.image_url, "ads");
       if (p) {
         try {
-          const s = sanitizeStoragePath(p);
-          validAdPaths.add(s);
+          validAdPaths.add(sanitizeStoragePath(p));
         } catch {}
       }
     }
 
-    for (const ad of adsImagesColumn) {
+    for (const ad of adsRows) {
       if (Array.isArray(ad.images)) {
         for (const url of ad.images) {
           const p = extractStoragePathFromUrl(url, "ads");
           if (p) {
             try {
-              const s = sanitizeStoragePath(p);
-              validAdPaths.add(s);
+              validAdPaths.add(sanitizeStoragePath(p));
             } catch {}
           }
         }
@@ -1154,7 +1188,28 @@ export async function cleanupOrphanedFiles(): Promise<CleanupResult> {
           if (!adFolder.name) continue;
           const possibleAdId = adFolder.name;
 
-          // Paginação interna de arquivos do anúncio
+          // Se for arquivo legado direto em ${userId}/${fileName} (não é pasta de UUID),
+          // só limpa se explicitamente não estiver em validAdPaths E o nome não for UUID de anúncio existente
+          const isFolder = adFolder.id === null || !possibleAdId.includes(".");
+          if (!isFolder) {
+            const legacyPath = `${userId}/${possibleAdId}`;
+            result.scannedAds++;
+            result.scanned++;
+            if (!validAdPaths.has(legacyPath)) {
+              // Arquivo legado não referenciado por nenhum anúncio ativo/pausado/arquivado
+              const { error: delErr } = await sb.storage
+                .from("ads")
+                .remove([legacyPath]);
+              if (!delErr) result.deletedAds++;
+              else
+                result.errors.push(
+                  `Falha ao deletar órfão legado ${legacyPath}: ${delErr.message}`
+                );
+            }
+            continue;
+          }
+
+          // Paginação interna de arquivos do anúncio (${userId}/${adId}/${file})
           let fileOffset = 0;
           while (true) {
             const { data: filesInAd, error: filesError } = await sb.storage
@@ -1173,10 +1228,10 @@ export async function cleanupOrphanedFiles(): Promise<CleanupResult> {
               result.scanned++;
               try {
                 sanitizeStoragePath(fullPath);
-                const adExists = (ads ?? []).some(
-                  (a: any) => a.id === possibleAdId
-                );
-                if (!adExists || !validAdPaths.has(fullPath)) {
+                const adExists = existingAdIds.has(possibleAdId);
+                // POLÍTICA: se o anúncio ainda existe no banco (em qualquer status),
+                // NUNCA remove suas imagens no cron. Só remove quando a publicação foi excluída.
+                if (!adExists && !validAdPaths.has(fullPath)) {
                   const { error: delErr } = await sb.storage
                     .from("ads")
                     .remove([fullPath]);
@@ -1209,27 +1264,32 @@ export async function cleanupOrphanedFiles(): Promise<CleanupResult> {
 
   // ── 2. AVATARS ──
   try {
-    const { data: profiles, error: profError } = await sb
-      .from("profiles")
-      .select("id, avatar_url, avatar_path");
-    if (profError) throw new Error(`Erro ao buscar profiles: ${profError.message}`);
+    let profiles: { id: string; avatar_url?: string | null; avatar_path?: string | null }[] = [];
+    try {
+      profiles = await fetchAllRows<{ id: string; avatar_url?: string | null; avatar_path?: string | null }>(
+        "profiles",
+        "id, avatar_url, avatar_path"
+      );
+    } catch {
+      profiles = await fetchAllRows<{ id: string; avatar_url?: string | null }>(
+        "profiles",
+        "id, avatar_url"
+      );
+    }
 
     const validAvatarPaths = new Set<string>();
 
-    for (const p of profiles ?? []) {
-      const pp = p as any;
-      if (pp.avatar_path) {
+    for (const p of profiles) {
+      if (p.avatar_path) {
         try {
-          const s = sanitizeStoragePath(pp.avatar_path);
-          validAvatarPaths.add(s);
+          validAvatarPaths.add(sanitizeStoragePath(p.avatar_path));
         } catch {}
       }
-      if (pp.avatar_url) {
-        const pathFromUrl = extractStoragePathFromUrl(pp.avatar_url, "avatars");
+      if (p.avatar_url) {
+        const pathFromUrl = extractStoragePathFromUrl(p.avatar_url, "avatars");
         if (pathFromUrl) {
           try {
-            const s = sanitizeStoragePath(pathFromUrl);
-            validAvatarPaths.add(s);
+            validAvatarPaths.add(sanitizeStoragePath(pathFromUrl));
           } catch {}
         }
       }

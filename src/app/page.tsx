@@ -33,6 +33,7 @@ import Modal from "@/components/ui/Modal";
 import toast from "react-hot-toast";
 import { generateWhatsAppLink } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
+import { requestPaidFeature } from "@/lib/payment-client";
 import BottomNav from "@/components/layout/BottomNav";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 
@@ -617,21 +618,28 @@ export default function HomePage() {
   }, [tabCounts, user, allAds.length, hasManuallySelectedTab]);
 
   /**
-   * ✅ ATIVAÇÃO DIRETA DO SELO VERIFICADO (assinatura do PERFIL,
-   * R$ 29,90/mês — sem seleção de anúncio). Demo: pagamento simulado,
-   * perfil vira verificado na hora e a Home atualiza instantaneamente.
+   * ✅ SOLICITAÇÃO / ATIVAÇÃO DO SELO VERIFICADO (assinatura do PERFIL, R$ 29,90/mês).
+   * Só ativa após pagamento confirmado (gateway) ou liberação pelo Admin.
    */
   const handleAtivarSeloVerificado = async () => {
     if (!user) return;
     setAtivandoSelo(true);
     try {
-      await backend.activatePlan(user.id, "verificado");
-      await refreshUser(); // user.verificado = true no Context
-      setFeedRefreshKey((k) => k + 1); // revalida feed/vitrine
-      toast.success("Perfil verificado! ✅ Selo dourado ativado na hora.");
+      const outcome = await requestPaidFeature(user.id, "verificado");
+      if (outcome.kind === "redirected") return;
+
+      await refreshUser();
+      setFeedRefreshKey((k) => k + 1);
+      if (outcome.kind === "activated") {
+        toast.success("Perfil verificado! ✅ Selo ativado.");
+      } else {
+        toast.success(
+          "Solicitação registrada (PENDENTE)! O selo será ativado após confirmação do pagamento ou liberação pelo Administrador."
+        );
+      }
       setVerificadoModal(false);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Erro ao ativar";
+      const message = err instanceof Error ? err.message : "Erro ao solicitar";
       toast.error(message);
     } finally {
       setAtivandoSelo(false);
@@ -1507,14 +1515,14 @@ export default function HomePage() {
             </div>
           </div>
           <p className="text-xs text-gray-500 text-center">
-            Passe pré-pago de 30 dias — sem seleção de anúncio, ativado na hora.
+            Passe pré-pago de 30 dias — liberado mediante pagamento confirmado ou aprovação pelo Administrador.
           </p>
           <button
             onClick={handleAtivarSeloVerificado}
             disabled={ativandoSelo}
             className="w-full bg-yellow-400 hover:bg-yellow-500 text-gray-900 font-bold py-3.5 rounded-2xl active:scale-95 transition-all disabled:opacity-60"
           >
-            {ativandoSelo ? "Ativando..." : "Ativar Selo Verificado por 30 dias • R$ 29,90"}
+            {ativandoSelo ? "Processando..." : "Solicitar Selo Verificado (30 dias • R$ 29,90)"}
           </button>
         </div>
       </Modal>

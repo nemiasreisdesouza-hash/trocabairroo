@@ -9,6 +9,8 @@ import Modal from "@/components/ui/Modal";
 import { useAuth } from "@/contexts/AuthContext";
 import { PLANOS_ASSINATURA, type PlanoAssinatura } from "@/lib/constants";
 import * as backend from "@/lib/backend";
+import { fetchPaymentGatewayStatus, requestPaidFeature } from "@/lib/payment-client";
+import type { PaymentGatewayStatus } from "@/lib/payments";
 import toast from "react-hot-toast";
 
 export default function PlanosPage() {
@@ -16,7 +18,10 @@ export default function PlanosPage() {
   const router = useRouter();
   const [confirmPlano, setConfirmPlano] = useState<PlanoAssinatura | null>(null);
   const [successPlano, setSuccessPlano] = useState<PlanoAssinatura | null>(null);
+  const [pendingPlano, setPendingPlano] = useState<PlanoAssinatura | null>(null);
   const [meuPlano, setMeuPlano] = useState<string>("experimente");
+  const [pendingPlanos, setPendingPlanos] = useState<string[]>([]);
+  const [gatewayStatus, setGatewayStatus] = useState<PaymentGatewayStatus | null>(null);
   const [loading, setLoading] = useState(false);
 
   const fetchMeuPlano = async () => {
@@ -27,7 +32,11 @@ export default function PlanosPage() {
       let best = 'experimente';
       let bestPrio = 0;
       let bestDate = 0;
+      const pends: string[] = [];
       for (const s of subs) {
+        if (s.status === 'pendente' && ['conexao', 'expansao'].includes(s.plano)) {
+          pends.push(s.plano);
+        }
         if (s.status !== 'ativo') continue;
         if (!['conexao','expansao','experimente'].includes(s.plano)) continue;
         if ((s as any).expiresAt && new Date((s as any).expiresAt) < new Date()) continue;
@@ -38,8 +47,13 @@ export default function PlanosPage() {
         }
       }
       setMeuPlano(best);
+      setPendingPlanos(pends);
     } catch {}
   };
+
+  useEffect(() => {
+    fetchPaymentGatewayStatus().then(setGatewayStatus).catch(() => {});
+  }, []);
 
   useEffect(() => {
     fetchMeuPlano();
@@ -68,24 +82,23 @@ export default function PlanosPage() {
 
   const handleAssinar = async () => {
     if (!user || !confirmPlano) return;
-    if (!user) {
-      router.push("/login");
-      return;
-    }
     const planoId = confirmPlano.id;
     const planoObj = confirmPlano;
-    // [REALTIME] Otimista: atualiza UI instantaneamente antes do backend
-    setMeuPlano(planoId);
     setLoading(true);
     try {
-      await backend.activatePlan(user.id, planoId, null);
-      // Fecha modal de confirmação e abre modal de sucesso com textinho bacana
+      const outcome = await requestPaidFeature(user.id, planoId, null);
+      if (outcome.kind === "redirected") return;
+
       setConfirmPlano(null);
-      setSuccessPlano(planoObj);
-      // Garante que outras telas (criar, home) atualizem + notificação
       await fetchMeuPlano();
+
+      if (outcome.kind === "activated") {
+        setSuccessPlano(planoObj);
+      } else {
+        setPendingPlano(planoObj);
+        toast.success("Solicitação registrada! Aguardando pagamento / liberação do Admin.");
+      }
     } catch (err: unknown) {
-      // Reverte otimista se falhar de verdade
       await fetchMeuPlano();
       const message = err instanceof Error ? err.message : "Erro ao assinar";
       toast.error(message);
@@ -163,6 +176,7 @@ export default function PlanosPage() {
       <div className="max-w-3xl mx-auto px-4 py-6 flex flex-col gap-5">
         {PLANOS_ASSINATURA.map((plano) => {
           const isAtual = meuPlano === plano.id;
+          const isPendente = !isAtual && pendingPlanos.includes(plano.id);
           return (
             <div key={plano.id} className="relative">
               {/* 🔥 SELO VIP FLUTUANTE — Plano Conexão */}
@@ -225,6 +239,10 @@ export default function PlanosPage() {
                   <div className="w-full py-3 rounded-2xl bg-green-50 border-2 border-green-200 text-green-700 font-bold text-center text-sm">
                     ✓ Plano atual
                   </div>
+                ) : isPendente ? (
+                  <div className="w-full py-3 rounded-2xl bg-amber-50 border-2 border-amber-200 text-amber-800 font-bold text-center text-sm">
+                    ⏳ Solicitação pendente (aguardando pagamento / liberação do Admin)
+                  </div>
                 ) : plano.preco === 0 ? (
                   <Link href={user ? "/dashboard" : "/cadastro"} className="block">
                     <Button variant="outline" fullWidth size="lg">
@@ -268,10 +286,17 @@ export default function PlanosPage() {
           </div>
         </Link>
 
-        <p className="text-center text-xs text-gray-400 px-6">
-          Pagamentos simulados nesta versão — nenhum valor é cobrado. Em
-          produção, integre o gateway de sua preferência.
-        </p>
+        <div className="bg-white border border-gray-200 rounded-2xl p-4 text-center">
+          <p className="text-xs font-bold text-gray-700">
+            {gatewayStatus?.gatewayActive
+              ? `💳 Pagamento online ativo (${gatewayStatus.providerLabel})`
+              : "🔒 Pagamento online automático desativado"}
+          </p>
+          <p className="text-xs text-gray-500 mt-1">
+            {gatewayStatus?.message ??
+              "Planos e recursos pagos só são ativados mediante pagamento confirmado ou liberação pelo Administrador."}
+          </p>
+        </div>
       </div>
 
       <Modal
@@ -282,7 +307,7 @@ export default function PlanosPage() {
       >
         <div className="flex flex-col gap-4">
           <p className="text-gray-700">
-            Assinar o plano <strong>{confirmPlano?.nome}</strong> por{" "}
+            Solicitar o plano <strong>{confirmPlano?.nome}</strong> por{" "}
             <strong>
               R${" "}
               {confirmPlano?.preco.toLocaleString("pt-BR", {
@@ -293,7 +318,16 @@ export default function PlanosPage() {
             ?
           </p>
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
-            <p className="text-xs text-amber-800">💡 Nesta versão demo o pagamento é simulado — nenhum valor é cobrado. Em produção, aqui entraria Stripe / Mercado Pago.</p>
+            <p className="text-xs text-amber-900 leading-relaxed">
+              {gatewayStatus?.gatewayActive
+                ? `💳 Você será redirecionado ao checkout seguro (${gatewayStatus.providerLabel}). O plano ativa automaticamente após a confirmação do pagamento.`
+                : "⏳ Pagamento automático não está ativo. Ao confirmar, sua solicitação ficará como PENDENTE e o plano só será liberado após confirmação do pagamento ou aprovação do Administrador."}
+            </p>
+            {!gatewayStatus?.gatewayActive && gatewayStatus?.pixKey && (
+              <p className="text-xs text-amber-900 font-bold mt-2">
+                Chave PIX ({gatewayStatus.pixReceiver || "TrocaES"}): {gatewayStatus.pixKey}
+              </p>
+            )}
           </div>
           <div className="flex gap-3">
             <Button
@@ -304,9 +338,38 @@ export default function PlanosPage() {
               Cancelar
             </Button>
             <Button onClick={handleAssinar} loading={loading} className="flex-1">
-              Confirmar
+              {gatewayStatus?.gatewayActive ? "Ir para pagamento" : "Solicitar plano"}
             </Button>
           </div>
+        </div>
+      </Modal>
+
+      {/* ⏳ Modal de Solicitação Pendente */}
+      <Modal
+        isOpen={!!pendingPlano}
+        onClose={() => setPendingPlano(null)}
+        title="Solicitação Pendente ⏳"
+        size="sm"
+      >
+        <div className="flex flex-col gap-4">
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-900 leading-relaxed">
+            Sua solicitação para o plano <strong>{pendingPlano?.nome}</strong> (R${" "}
+            {pendingPlano?.preco.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+            ) foi registrada com status <strong>PENDENTE</strong>.
+            <br />
+            <br />
+            Os benefícios pagos são liberados somente após confirmação do pagamento ou aprovação do Administrador no painel.
+          </div>
+          {gatewayStatus?.pixKey && (
+            <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs text-gray-700">
+              <p className="font-bold mb-1">Dados para PIX:</p>
+              <p>Chave: <strong>{gatewayStatus.pixKey}</strong></p>
+              {gatewayStatus.pixReceiver && <p>Favorecido: {gatewayStatus.pixReceiver}</p>}
+            </div>
+          )}
+          <Button onClick={() => setPendingPlano(null)} fullWidth>
+            Entendi
+          </Button>
         </div>
       </Modal>
 

@@ -9,6 +9,8 @@ import Modal from "@/components/ui/Modal";
 import { useAuth } from "@/contexts/AuthContext";
 import { IMPULSIONAMENTOS, type Impulsionamento } from "@/lib/constants";
 import * as backend from "@/lib/backend";
+import { fetchPaymentGatewayStatus, requestPaidFeature } from "@/lib/payment-client";
+import type { PaymentGatewayStatus } from "@/lib/payments";
 import toast from "react-hot-toast";
 
 type MyAd = {
@@ -37,7 +39,12 @@ export default function ImpulsionarPage() {
   const [selectedPlan, setSelectedPlan] = useState<Impulsionamento | null>(null);
   const [selectedAd, setSelectedAd] = useState<string>("");
   const [confirmModal, setConfirmModal] = useState(false);
+  const [gatewayStatus, setGatewayStatus] = useState<PaymentGatewayStatus | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    fetchPaymentGatewayStatus().then(setGatewayStatus).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!user) {
@@ -66,9 +73,17 @@ export default function ImpulsionarPage() {
 
     setLoading(true);
     try {
-      await backend.activatePlan(user.id, selectedPlan.id, selectedAd || null);
-      toast.success("Impulsionamento ativado com sucesso! 🚀");
+      const outcome = await requestPaidFeature(user.id, selectedPlan.id, selectedAd || null);
+      if (outcome.kind === "redirected") return;
+
       setConfirmModal(false);
+      if (outcome.kind === "activated") {
+        toast.success("Impulsionamento ativado com sucesso! 🚀");
+      } else {
+        toast.success(
+          "Solicitação registrada (PENDENTE)! O impulsionamento será liberado após pagamento ou aprovação do Admin."
+        );
+      }
       router.push("/dashboard");
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Erro ao processar";
@@ -204,13 +219,22 @@ export default function ImpulsionarPage() {
           </div>
         )}
 
-        <div className="text-center py-4 bg-yellow-50 rounded-2xl border border-yellow-200">
-          <p className="text-sm text-yellow-800 font-medium">
-            💳 Pagamento simulado nesta versão
+        <div className="text-center py-4 px-4 bg-yellow-50 rounded-2xl border border-yellow-200">
+          <p className="text-sm text-yellow-900 font-semibold">
+            {gatewayStatus?.gatewayActive
+              ? `💳 Pagamento ativo (${gatewayStatus.providerLabel})`
+              : "🔒 Pagamento automático não está ativo"}
           </p>
-          <p className="text-xs text-yellow-700 mt-1">
-            Os impulsionamentos são ativados automaticamente para demonstração.
+          <p className="text-xs text-yellow-800 mt-1">
+            {gatewayStatus?.gatewayActive
+              ? "O impulsionamento é ativado automaticamente após confirmação do pagamento."
+              : "Ao solicitar, o pedido fica PENDENTE e só é ativado após pagamento confirmado ou liberação pelo Administrador."}
           </p>
+          {!gatewayStatus?.gatewayActive && gatewayStatus?.pixKey && (
+            <p className="text-xs text-yellow-900 font-bold mt-2">
+              PIX ({gatewayStatus.pixReceiver || "TrocaES"}): {gatewayStatus.pixKey}
+            </p>
+          )}
         </div>
 
         <Button
@@ -221,7 +245,7 @@ export default function ImpulsionarPage() {
           variant="secondary"
         >
           {selectedPlan
-            ? `Ativar ${selectedPlan.nome} por R$ ${selectedPlan.valor.toFixed(2)}`
+            ? `${gatewayStatus?.gatewayActive ? "Pagar" : "Solicitar"} ${selectedPlan.nome} · R$ ${selectedPlan.valor.toFixed(2)}`
             : "Selecione um plano acima"}
         </Button>
       </div>
@@ -229,14 +253,19 @@ export default function ImpulsionarPage() {
       <Modal
         isOpen={confirmModal}
         onClose={() => setConfirmModal(false)}
-        title="Confirmar plano"
+        title="Confirmar solicitação"
         size="sm"
       >
         <div className="flex flex-col gap-4">
           <p className="text-gray-700">
-            Ativar <strong>{selectedPlan?.nome}</strong> por{" "}
+            Solicitar <strong>{selectedPlan?.nome}</strong> por{" "}
             <strong>R$ {selectedPlan?.valor.toFixed(2)}</strong>?
           </p>
+          {!gatewayStatus?.gatewayActive && (
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+              ⏳ Como o pagamento online automático não está ativo, o benefício só será ativado após confirmação do pagamento ou liberação pelo Admin.
+            </p>
+          )}
           <div className="flex gap-3">
             <Button
               variant="outline"
