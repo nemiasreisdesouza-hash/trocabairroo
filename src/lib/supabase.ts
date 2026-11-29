@@ -7,15 +7,17 @@
 // ═══════════════════════════════════════════════════════════
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-const SUPABASE_URL =
+const SUPABASE_URL = (
   process.env.NEXT_PUBLIC_SUPABASE_URL ||
   process.env.NEXT_PUBLIC_SUPABASE_PROJECT_URL ||
-  "";
+  ""
+).trim();
 
-const SUPABASE_ANON_KEY =
+const SUPABASE_ANON_KEY = (
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
   process.env.NEXT_PUBLIC_SUPABASE_KEY ||
-  "";
+  ""
+).trim();
 
 /**
  * Retorna true apenas quando as DUAS chaves estão presentes
@@ -31,6 +33,7 @@ export function isSupabaseConfigured(): boolean {
 }
 
 let client: SupabaseClient | null = null;
+let adminClient: SupabaseClient | null = null;
 
 /** Cliente único do Supabase (browser). Retorna null em Modo Demo. */
 export function getSupabase(): SupabaseClient | null {
@@ -45,6 +48,29 @@ export function getSupabase(): SupabaseClient | null {
     });
   }
   return client;
+}
+
+/**
+ * Cliente administrativo server-only (Service Role).
+ * Usado apenas em API routes do servidor (cron cleanup seguro, webhook pagamento)
+ * para não sofrer bloqueio de RLS anon. Nunca exposto ao navegador.
+ */
+export function getSupabaseAdmin(): SupabaseClient | null {
+  if (typeof window !== "undefined") return null;
+  if (!isSupabaseConfigured()) return null;
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  if (!serviceKey || serviceKey.length < 20 || serviceKey.includes("your-")) {
+    return null;
+  }
+  if (!adminClient) {
+    adminClient = createClient(SUPABASE_URL, serviceKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+  }
+  return adminClient;
 }
 
 /** Modo atual da aplicação (para exibir avisos de demo, etc.) */

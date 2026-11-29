@@ -178,6 +178,7 @@ create index if not exists idx_subscriptions_user   on public.subscriptions (use
 alter table public.profiles add column if not exists verified_until timestamptz;
 -- Slim Partner
 alter table public.profiles add column if not exists is_partner boolean not null default false;
+alter table public.profiles add column if not exists avatar_path text;
 alter table public.profiles add column if not exists cover_url text;
 alter table public.profiles add column if not exists cover_path text;
 
@@ -194,7 +195,6 @@ alter table public.ads add column if not exists is_top_feed boolean not null def
 alter table public.ads add column if not exists top_feed_until timestamptz;
 alter table public.ads add column if not exists boost_type text;
 alter table public.ads add column if not exists images text[] not null default '{}';
-alter table public.ads add column if not exists avatar_path text;
 
 
 -- b) Avaliações são ETERNAS: excluir trades/ads NUNCA apaga reviews.
@@ -214,13 +214,13 @@ comment on table public.reviews is
 -- com whatsapp_share_status='approved' (get_trade_contact).
 -- ═══════════════════════════════════════════════════════════
 revoke select on public.profiles from anon, authenticated;
-grant select (id, nome, email, cpf, avatar_url, bio, uf, cidade, bairro,
+grant select (id, nome, email, cpf, avatar_url, avatar_path, bio, uf, cidade, bairro,
   tipo_perfil, categorias, media_avaliacao, aprovacao, total_avaliacoes,
-  trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, role, ativo,
+  trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, cover_path, role, ativo,
   created_at, updated_at) on public.profiles to anon, authenticated;
 revoke update on public.profiles from anon, authenticated;
 grant update (nome, whatsapp, bio, uf, cidade, bairro, tipo_perfil,
-  categorias, avatar_url, cover_url, cover_path) on public.profiles to authenticated;
+  categorias, avatar_url, avatar_path, cover_url, cover_path) on public.profiles to authenticated;
 
 -- WhatsApp do próprio usuário (edição de perfil)
 create or replace function public.get_own_whatsapp() returns text
@@ -325,10 +325,11 @@ begin
   if (new.role is distinct from old.role
       or new.verificado is distinct from old.verificado
       or new.verificado_manual is distinct from old.verificado_manual
+      or new.verified_until is distinct from old.verified_until
       or new.is_partner is distinct from old.is_partner
       or new.ativo is distinct from old.ativo
       or new.email is distinct from old.email)
-     and current_user <> 'postgres'
+     and current_user not in ('postgres', 'service_role')
      and not public.is_admin() then
     raise exception 'Sem permissão para alterar estes campos.';
   end if;
@@ -338,6 +339,59 @@ end $$;
 drop trigger if exists trg_guard_profiles on public.profiles;
 create trigger trg_guard_profiles before update on public.profiles
   for each row execute function public.guard_profile_changes();
+
+-- Bloqueia ativação gratuita de recursos pagos em anúncios (destaque, topo_feed, urgente)
+create or replace function public.guard_ad_paid_fields() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_can_urgent boolean := false;
+begin
+  if current_user in ('postgres', 'service_role') or public.is_admin() then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    new.destaque := false;
+    new.topo_feed := false;
+    new.is_featured := false;
+    new.featured_until := null;
+    new.is_top_feed := false;
+    new.top_feed_until := null;
+    new.boost_type := null;
+  else
+    new.destaque := old.destaque;
+    new.topo_feed := old.topo_feed;
+    new.is_featured := old.is_featured;
+    new.featured_until := old.featured_until;
+    new.is_top_feed := old.is_top_feed;
+    new.top_feed_until := old.top_feed_until;
+    new.boost_type := old.boost_type;
+  end if;
+
+  if new.is_urgent then
+    select exists (
+      select 1 from public.profiles p
+      where p.id = new.user_id
+        and (
+          p.is_partner
+          or (
+            p.verificado
+            and (p.verificado_manual or p.verified_until is null or p.verified_until > now())
+          )
+        )
+    ) into v_can_urgent;
+
+    if not v_can_urgent then
+      new.is_urgent := false;
+    end if;
+  end if;
+
+  return new;
+end $$;
+
+drop trigger if exists trg_guard_ad_paid_fields on public.ads;
+create trigger trg_guard_ad_paid_fields before insert or update on public.ads
+  for each row execute function public.guard_ad_paid_fields();
 
 -- ═══════════════════════════════════════════════════════════
 -- 👑 TRAVA INVIOLÁVEL DA CONTA MESTRA DO PROPRIETÁRIO
@@ -421,14 +475,20 @@ language sql security definer set search_path = public as $$
   update public.subscriptions set status = 'expirado'
   where status = 'ativo' and expires_at is not null and expires_at < now();
 
-  update public.ads set topo_feed = false
-  where topo_feed and not exists (
+  update public.ads
+     set topo_feed = false,
+         is_top_feed = false,
+         top_feed_until = null
+  where (topo_feed or is_top_feed) and not exists (
     select 1 from public.subscriptions s
     where s.ad_id = public.ads.id and s.plano = 'topo_feed' and s.status = 'ativo'
   );
 
-  update public.ads set destaque = false
-  where destaque and not exists (
+  update public.ads
+     set destaque = false,
+         is_featured = false,
+         featured_until = null
+  where (destaque or is_featured) and not exists (
     select 1 from public.subscriptions s
     where s.ad_id = public.ads.id and s.plano = 'destaque' and s.status = 'ativo'
   );
@@ -534,18 +594,81 @@ $cleanup_sched$;
 grant execute on function public.increment_ad_views(uuid) to anon, authenticated;
 grant execute on function public.expire_subscriptions() to anon, authenticated;
 
--- 🎫 PASSE PRÉ-PAGO (30 dias, PIX/acesso fixo — sem cancelamento):
--- cada pagamento SOMA 30 dias na data final (renovação antecipada soma)
-create or replace function public.extend_verified_pass() returns void
-language sql security definer set search_path = public as $$
+-- Remove a versão antiga sem parâmetros (se existir no banco ao vivo) para evitar sobrecarga vulnerável
+drop function if exists public.extend_verified_pass();
+
+-- 🎫 PASSE PRÉ-PAGO (30 dias) — BLOQUEADO contra autoativação gratuita!
+-- Só pode ser chamado pelo servidor (service_role/postgres) após pagamento
+-- confirmado no webhook ou pelo Administrador.
+create or replace function public.extend_verified_pass(p_user_id uuid default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_target uuid := coalesce(p_user_id, auth.uid());
+begin
+  if current_user not in ('postgres', 'service_role') and not public.is_admin() then
+    raise exception 'Pagamento ou liberação pelo administrador obrigatório para ativar o Selo Verificado.';
+  end if;
+
   update public.profiles
      set verificado = true,
          verified_until =
            coalesce(greatest(verified_until, now()), now()) + interval '30 days'
-   where id = auth.uid();
-$$;
+   where id = v_target;
+end $$;
 
-grant execute on function public.extend_verified_pass() to authenticated;
+revoke all on function public.extend_verified_pass(uuid) from public, anon, authenticated;
+grant execute on function public.extend_verified_pass(uuid) to authenticated;
+
+-- ✅ LIBERAÇÃO DE ASSINATURA / IMPULSIONAMENTO PELO ADMIN (ou webhook service_role)
+create or replace function public.admin_approve_subscription(p_sub_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  v_sub public.subscriptions%rowtype;
+  v_days integer := 30;
+  v_expires timestamptz;
+begin
+  if current_user not in ('postgres', 'service_role') and not public.is_admin() then
+    raise exception 'Apenas administradores ou gateway de pagamento verificado podem liberar funções pagas.';
+  end if;
+
+  select * into v_sub from public.subscriptions where id = p_sub_id;
+  if not found then
+    raise exception 'Solicitação não encontrada.';
+  end if;
+
+  if v_sub.plano = 'topo_feed' then
+    v_days := 7;
+  end if;
+  v_expires := now() + (v_days || ' days')::interval;
+
+  update public.subscriptions
+     set status = 'ativo',
+         expires_at = v_expires
+   where id = p_sub_id;
+
+  if v_sub.plano = 'topo_feed' and v_sub.ad_id is not null then
+    update public.ads
+       set topo_feed = true,
+           is_top_feed = true,
+           top_feed_until = v_expires,
+           boost_type = 'topo_feed'
+     where id = v_sub.ad_id;
+  elsif v_sub.plano = 'destaque' and v_sub.ad_id is not null then
+    update public.ads
+       set destaque = true,
+           is_featured = true,
+           featured_until = v_expires,
+           boost_type = 'destaque'
+     where id = v_sub.ad_id;
+  elsif v_sub.plano in ('verificado', 'expansao') then
+    update public.profiles
+       set verificado = true,
+           verified_until = coalesce(greatest(verified_until, now()), now()) + interval '30 days'
+     where id = v_sub.user_id;
+  end if;
+end $$;
+
+grant execute on function public.admin_approve_subscription(uuid) to authenticated;
 
 -- ─────────────────────────────────────────────────────────────
 -- 4. ROW LEVEL SECURITY
@@ -735,19 +858,30 @@ drop policy if exists site_content_admin_delete on public.site_content;
 create policy site_content_admin_delete on public.site_content
   for delete to authenticated using (public.is_admin());
 
--- SUBSCRIPTIONS
+-- SUBSCRIPTIONS (funções pagas só ficam 'ativo' via webhook/service_role ou Admin)
 drop policy if exists subscriptions_select on public.subscriptions;
 create policy subscriptions_select on public.subscriptions
   for select using (user_id = auth.uid() or public.is_admin());
 
 drop policy if exists subscriptions_insert_own on public.subscriptions;
 create policy subscriptions_insert_own on public.subscriptions
-  for insert to authenticated with check (user_id = auth.uid());
+  for insert to authenticated
+  with check (
+    public.is_admin()
+    or (
+      user_id = auth.uid()
+      and (status = 'pendente' or (plano = 'experimente' and valor = 0))
+    )
+  );
 
 drop policy if exists subscriptions_update on public.subscriptions;
 create policy subscriptions_update on public.subscriptions
   for update to authenticated
-  using (user_id = auth.uid() or public.is_admin());
+  using (user_id = auth.uid() or public.is_admin())
+  with check (
+    public.is_admin()
+    or (user_id = auth.uid() and status = 'cancelado')
+  );
 
 drop policy if exists subscriptions_delete_admin on public.subscriptions;
 create policy subscriptions_delete_admin on public.subscriptions

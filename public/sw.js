@@ -1,4 +1,4 @@
-const CACHE_NAME = 'trocabairro-v1';
+const CACHE_NAME = 'trocabairro-v2';
 const STATIC_CACHE = [
   '/',
   '/buscar',
@@ -34,6 +34,10 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
+
+  // Nunca interceptar requisições que não sejam GET nem requisições cross-origin (ex: Supabase REST/Storage)
+  if (request.method !== 'GET') return;
+  if (url.origin !== self.location.origin) return;
 
   // Skip API calls
   if (url.pathname.startsWith('/api/')) return;

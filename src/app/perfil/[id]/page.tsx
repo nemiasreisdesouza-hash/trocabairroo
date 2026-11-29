@@ -27,6 +27,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { timeAgo } from "@/lib/utils";
 import AppLayout from "@/components/layout/AppLayout";
 import * as backend from "@/lib/backend";
+import { requestPaidFeature } from "@/lib/payment-client";
 import type { AuthUser, ReviewWithReviewer } from "@/lib/types";
 import toast from "react-hot-toast";
 
@@ -127,10 +128,18 @@ export default function PerfilPage({ params }: { params: Promise<{ id: string }>
     if (!user || !profile) return;
     setAtivandoSelo(true);
     try {
-      await backend.activatePlan(user.id, "verificado");
+      const outcome = await requestPaidFeature(user.id, "verificado");
+      if (outcome.kind === "redirected") return;
+
       await refreshUser();
       setReloadKey((k) => k + 1);
-      toast.success("Selo ativado! ✅ Válido por 30 dias.");
+      if (outcome.kind === "activated") {
+        toast.success("Selo ativado! ✅ Válido por 30 dias.");
+      } else {
+        toast.success(
+          "Solicitação registrada (PENDENTE)! O selo será ativado após pagamento ou liberação pelo Administrador."
+        );
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Erro";
       toast.error(message);

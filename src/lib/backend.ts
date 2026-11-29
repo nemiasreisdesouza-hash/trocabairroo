@@ -90,16 +90,30 @@ function mapProfile(r: Row): AuthUser {
   };
 }
 
+function isValidImageUrlValue(u: unknown): u is string {
+  if (typeof u !== "string") return false;
+  const s = u.trim();
+  if (s.length < 5) return false;
+  return (
+    s.startsWith("https://") ||
+    s.startsWith("http://") ||
+    s.startsWith("data:image/") ||
+    (s.startsWith("/") && !s.startsWith("//"))
+  );
+}
+
 // [P0-FIX] Helper único para resolver images de ad (demo + prod) - evita campo A vs B
 function resolveAdImages(ad: any, db?: any): string[] {
-  const direct = Array.isArray(ad?.images) ? ad.images.filter((u: any) => typeof u === 'string' && u.length > 10) : [];
+  const direct = Array.isArray(ad?.images)
+    ? ad.images.filter((u: any) => isValidImageUrlValue(u))
+    : [];
   if (direct.length > 0) return direct;
   if (db && Array.isArray(db.adImages)) {
     const fromTable = db.adImages
       .filter((i: any) => i.adId === ad.id)
       .sort((a: any, b: any) => a.ordem - b.ordem)
       .map((i: any) => i.imageUrl)
-      .filter((u: any) => typeof u === 'string' && u.length > 10);
+      .filter((u: any) => isValidImageUrlValue(u));
     if (fromTable.length > 0) return fromTable;
   }
   // Prod: ad_images legado
@@ -108,24 +122,25 @@ function resolveAdImages(ad: any, db?: any): string[] {
       .slice()
       .sort((a: any, b: any) => (a.ordem ?? 0) - (b.ordem ?? 0))
       .map((i: any) => i.image_url)
-      .filter(Boolean);
+      .filter((u: any) => isValidImageUrlValue(u));
   }
   return [];
 }
 
 function mapAd(r: Row): AdCardData {
   const profile = r.profiles ?? {};
-  // [FASE 1] Suporte dual: ad_images (legado) + ads.images[] (novo text[])
-  let images: string[] = [];
-  if (Array.isArray(r.images) && r.images.length > 0) {
-    // Novo modelo: coluna images text[] em ads
-    images = r.images;
-  } else if (Array.isArray(r.ad_images)) {
-    images = (r.ad_images ?? [])
-      .slice()
-      .sort((a: Row, b: Row) => (a.ordem ?? 0) - (b.ordem ?? 0))
-      .map((i: Row) => i.image_url);
-  }
+  // [FASE 1] Suporte dual: ads.images[] + ad_images (legado)
+  const directImages = Array.isArray(r.images)
+    ? r.images.filter((u: any) => isValidImageUrlValue(u))
+    : [];
+  const tableImages = Array.isArray(r.ad_images)
+    ? r.ad_images
+        .slice()
+        .sort((a: Row, b: Row) => (a.ordem ?? 0) - (b.ordem ?? 0))
+        .map((i: Row) => i.image_url)
+        .filter((u: any) => isValidImageUrlValue(u))
+    : [];
+  const images = directImages.length > 0 ? directImages : tableImages;
   return {
     id: r.id,
     userId: r.user_id,
@@ -589,7 +604,7 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
       securityLog("validation_failed", { field: "session_userId", userId: userId.slice(0, 20) }, "high");
       return null;
     }
-    const { data, error } = await sb
+    let { data, error } = await sb
       .from("profiles")
       .select(
         `id, nome, email, cpf, avatar_url, avatar_path, bio, uf, cidade, bairro, tipo_perfil,
@@ -599,6 +614,21 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
       )
       .eq("id", userId)
       .maybeSingle();
+    if (error) {
+      // Fallback caso o schema ao vivo ainda não tenha avatar_path/cover_path com GRANT SELECT
+      const fb = await sb
+        .from("profiles")
+        .select(
+          `id, nome, email, cpf, avatar_url, bio, uf, cidade, bairro, tipo_perfil,
+           categorias, media_avaliacao, aprovacao, total_avaliacoes,
+           trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, role, ativo,
+           created_at, updated_at`
+        )
+        .eq("id", userId)
+        .maybeSingle();
+      data = fb.data as any;
+      error = fb.error;
+    }
     if (error || !data) return null;
     const user = mapProfile(data);
     // 🛡️ WhatsApp do próprio usuário via função sancionada
@@ -946,7 +976,7 @@ export async function updateProfile(
   }
   const sb = getSupabase();
   if (sb) {
-    const { data, error } = await sb
+    let { data, error } = await sb
       .from("profiles")
       .update(row)
       .eq("id", userId)
@@ -957,7 +987,25 @@ export async function updateProfile(
          created_at, updated_at`
       )
       .single();
-    if (error) throw new Error(error.message);
+    if (error) {
+      // Fallback se avatar_path ainda não existir/tiver grant em profiles
+      const { avatar_path: _dropAp, ...fallbackRow } = row;
+      void _dropAp;
+      const fb = await sb
+        .from("profiles")
+        .update(fallbackRow)
+        .eq("id", userId)
+        .select(
+          `id, nome, email, cpf, avatar_url, bio, uf, cidade, bairro, tipo_perfil,
+           categorias, media_avaliacao, aprovacao, total_avaliacoes,
+           trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, role, ativo,
+           created_at, updated_at`
+        )
+        .single();
+      data = fb.data as any;
+      error = fb.error;
+    }
+    if (error || !data) throw new Error(error?.message || "Erro ao atualizar perfil");
     const updated = mapProfile(data);
     if (novoWhatsapp !== undefined) {
       try {
@@ -998,7 +1046,7 @@ export async function getProfileById(
   if (viewerId) assertValidId(viewerId, "viewerId");
   const sb = getSupabase();
   if (sb) {
-    const { data } = await sb
+    let { data, error } = await sb
       .from("profiles")
       .select(
         `id, nome, email, cpf, avatar_url, avatar_path, bio, uf, cidade, bairro, tipo_perfil,
@@ -1008,6 +1056,19 @@ export async function getProfileById(
       )
       .eq("id", id)
       .maybeSingle();
+    if (error) {
+      const fb = await sb
+        .from("profiles")
+        .select(
+          `id, nome, email, cpf, avatar_url, bio, uf, cidade, bairro, tipo_perfil,
+           categorias, media_avaliacao, aprovacao, total_avaliacoes,
+           trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, role, ativo,
+           created_at, updated_at`
+        )
+        .eq("id", id)
+        .maybeSingle();
+      data = fb.data as any;
+    }
     if (!data) return null;
     const profile = mapProfile(data);
     // 🛡️ Só o dono lê o próprio WhatsApp
@@ -1230,7 +1291,7 @@ export async function getAdById(id: string): Promise<AdDetail | null> {
     const { data, error } = await sb
       .from("ads")
       .select(
-        `*, images, profiles(id, nome, avatar_url, avatar_path, bio, bairro, cidade, uf, tipo_perfil,
+        `*, images, profiles(id, nome, avatar_url, bio, bairro, cidade, uf, tipo_perfil,
           verificado, is_partner, cover_url, media_avaliacao, trocas_concluidas, aprovacao),
          ad_images(image_url, ordem)`
       )
@@ -1328,6 +1389,7 @@ export async function getAdById(id: string): Promise<AdDetail | null> {
 }
 
 export type AdInput = {
+  id?: string;
   tipo: string;
   titulo: string;
   descricao: string;
@@ -1338,7 +1400,24 @@ export type AdInput = {
   aceitaEmTroca: string;
   status?: string;
   isUrgent?: boolean;
+  images?: string[];
 };
+
+function isUserVerifiedActive(prof: {
+  verificado?: boolean | null;
+  verificado_manual?: boolean | null;
+  verified_until?: string | null;
+  is_partner?: boolean | null;
+  isPartner?: boolean | null;
+  verifiedUntil?: string | null;
+}): boolean {
+  if (prof.is_partner || prof.isPartner) return true;
+  if (!prof.verificado) return false;
+  if (prof.verificado_manual) return true;
+  const until = prof.verified_until ?? prof.verifiedUntil ?? null;
+  if (!until) return true;
+  return new Date(until).getTime() > Date.now();
+}
 
 export async function createAd(
   userId: string,
@@ -1362,10 +1441,14 @@ export async function createAd(
     if (isSupabaseConfigured()) {
       const sbCheck = getSupabase();
       if (sbCheck) {
-        const { data: prof } = await sbCheck.from('profiles').select('verificado, is_partner').eq('id', userId).maybeSingle();
+        const { data: prof } = await sbCheck
+          .from('profiles')
+          .select('verificado, verificado_manual, verified_until, is_partner')
+          .eq('id', userId)
+          .maybeSingle();
         if (prof) {
-          if (prof.verificado) isVerifiedUser = true;
-          if ((prof as any).is_partner) { isPartnerGold = true; isVerifiedUser = true; }
+          isVerifiedUser = isUserVerifiedActive(prof as any);
+          if ((prof as any).is_partner) isPartnerGold = true;
         }
         // Busca assinatura ativa
         const { data: subs } = await sbCheck.from('subscriptions').select('plano, status, expires_at').eq('user_id', userId).eq('status', 'ativo').order('created_at', { ascending: false }).limit(5);
@@ -1385,8 +1468,8 @@ export async function createAd(
       const dbCheck = getDemoDB();
       const u = dbCheck.users.find(x => x.id === userId);
       if (u) {
-        if (u.verificado) isVerifiedUser = true;
-        if ((u as any).isPartner) { isPartnerGold = true; isVerifiedUser = true; }
+        isVerifiedUser = isUserVerifiedActive(u as any);
+        if ((u as any).isPartner) isPartnerGold = true;
       }
       const subs = dbCheck.subscriptions.filter(s => s.userId === userId && s.status === 'ativo');
       if (subs.length > 0) {
@@ -1462,24 +1545,65 @@ export async function createAd(
 
   const sb = getSupabase();
   if (sb) {
-    const { data, error } = await sb
+    const inputAny = input as any;
+    const requestedId =
+      typeof inputAny.id === "string" && isValidUUID(inputAny.id)
+        ? inputAny.id
+        : undefined;
+    const incomingImages: string[] = Array.isArray(inputAny.images)
+      ? inputAny.images
+          .filter((u: unknown) => isValidImageUrlValue(u))
+          .slice(0, 5)
+      : [];
+
+    const insertPayload: Record<string, any> = {
+      user_id: userId,
+      tipo: clean.tipo,
+      titulo: clean.titulo,
+      descricao: clean.descricao,
+      categoria: clean.categoria,
+      bairro: clean.bairro,
+      cidade: clean.cidade ?? "Vitória",
+      uf: clean.uf ?? "ES",
+      aceita_em_troca: clean.aceitaEmTroca,
+      status: clean.status ?? "ativo",
+      is_urgent: isUrgentRequested,
+      images: incomingImages,
+    };
+    if (requestedId) insertPayload.id = requestedId;
+
+    let { data, error } = await sb
       .from("ads")
-      .insert({
-        user_id: userId,
-        tipo: clean.tipo,
-        titulo: clean.titulo,
-        descricao: clean.descricao,
-        categoria: clean.categoria,
-        bairro: clean.bairro,
-        cidade: clean.cidade ?? "Vitória",
-        uf: clean.uf ?? "ES",
-        aceita_em_troca: clean.aceitaEmTroca,
-        status: clean.status ?? "ativo",
-        is_urgent: isUrgentRequested,
-      })
+      .insert(insertPayload)
       .select("id")
       .single();
-    if (error) throw new Error(error.message);
+
+    if (error && error.message?.toLowerCase().includes("images")) {
+      // Fallback caso a coluna images ainda não exista no banco ao vivo
+      const { images: _dropImgs, ...withoutImgs } = insertPayload;
+      void _dropImgs;
+      const fb = await sb
+        .from("ads")
+        .insert(withoutImgs)
+        .select("id")
+        .single();
+      data = fb.data;
+      error = fb.error;
+    }
+
+    if (error || !data) throw new Error(error?.message || "Erro ao criar anúncio");
+
+    if (incomingImages.length > 0) {
+      const rows = incomingImages.map((url, idx) => ({
+        ad_id: data.id,
+        image_url: url,
+        ordem: idx,
+      }));
+      const { error: imgErr } = await sb.from("ad_images").insert(rows);
+      if (imgErr) {
+        throw new Error("Erro ao salvar imagens do anúncio: " + imgErr.message);
+      }
+    }
     return data.id;
   }
   const db = getDemoDB();
@@ -1555,15 +1679,19 @@ export async function updateAd(id: string, input: AdInput): Promise<void> {
         const { data: adRow } = await sbCheck.from('ads').select('user_id').eq('id', id).maybeSingle();
         const ownerId = adRow?.user_id;
         if (ownerId) {
-          const { data: prof } = await sbCheck.from('profiles').select('verificado, is_partner').eq('id', ownerId).maybeSingle();
-          if (prof && (prof.verificado || (prof as any).is_partner)) isVerifiedUser = true;
+          const { data: prof } = await sbCheck
+            .from('profiles')
+            .select('verificado, verificado_manual, verified_until, is_partner')
+            .eq('id', ownerId)
+            .maybeSingle();
+          if (prof && isUserVerifiedActive(prof as any)) isVerifiedUser = true;
         }
       } else {
         const dbCheck = getDemoDB();
         const ad = dbCheck.ads.find(a => a.id === id);
         if (ad) {
           const u = dbCheck.users.find(x => x.id === ad.userId);
-          if (u && (u.verificado || (u as any).isPartner)) isVerifiedUser = true;
+          if (u && isUserVerifiedActive(u as any)) isVerifiedUser = true;
         }
       }
     } catch {}
@@ -1812,36 +1940,43 @@ export async function deleteAd(
   const sb = getSupabase();
   if (sb) {
     // 1. Busca todas as fontes de imagens: ad_images + ads.images[]
-    let existingPaths: string[] = [];
+    const existingPathSet = new Set<string>();
     try {
       const { data: adRow } = await sb.from("ads").select("images").eq("id", adId).maybeSingle();
       if (adRow?.images && Array.isArray(adRow.images)) {
-        existingPaths = adRow.images
-          .map((u: string) => storage.extractStoragePathFromUrl(String(u)))
-          .filter((x): x is string => !!x) as string[];
+        for (const u of adRow.images) {
+          const p = storage.extractStoragePathFromUrl(String(u), "ads");
+          if (p) existingPathSet.add(p);
+        }
       }
     } catch {}
-    // 2. Apaga objetos físicos via storage.ts (lista bucket ads/{userId}/{adId}/)
     try {
-      await storage.deleteAllAdImages(userId, adId, existingPaths);
-    } catch {
-      // Fallback legado: tenta extrair de ad_images
-      try {
-        const { data: imgs } = await sb.from("ad_images").select("image_url").eq("ad_id", adId);
-        const paths = ((imgs ?? []) as Row[])
-          .map((i) => storage.extractStoragePathFromUrl(String(i.image_url)))
-          .filter((x): x is string => !!x);
-        if (paths.length > 0) await sb.storage.from("ads").remove(paths);
-      } catch {}
-    }
+      const { data: imgs } = await sb.from("ad_images").select("image_url").eq("ad_id", adId);
+      for (const row of (imgs ?? []) as Row[]) {
+        const p = storage.extractStoragePathFromUrl(String(row.image_url), "ads");
+        if (p) existingPathSet.add(p);
+      }
+    } catch {}
+    const existingPaths = Array.from(existingPathSet);
 
-    // 3. Apaga o anúncio (RLS ads_delete_guard + FK RESTRICT em reviews protegem)
+    // 2. Apaga o anúncio primeiro (se falhar por trava/RLS, mantém imagens intactas!)
     const { error } = await sb.from("ads").delete().eq("id", adId);
     if (error) {
       if (error.code === "42501") throw new Error(MSG_ACTIVE_TRADES);
       if (error.code === "23503")
         throw new Error("Exclusão bloqueada: existem avaliações permanentes vinculadas a este anúncio.");
       throw new Error(error.message);
+    }
+
+    // 3. Após publicação excluída, apaga objetos físicos do Storage para economizar espaço
+    try {
+      await storage.deleteAllAdImages(userId, adId, existingPaths);
+    } catch {
+      if (existingPaths.length > 0) {
+        try {
+          await sb.storage.from("ads").remove(existingPaths);
+        } catch {}
+      }
     }
     return { success: true };
   }
@@ -1879,16 +2014,17 @@ export async function setAdImages(adId: string, imageUrls: string[]): Promise<vo
   assertValidId(adId, "adId");
   if (!Array.isArray(imageUrls) || imageUrls.length > 5) throw new Error("Máximo 5 imagens");
   const cleanUrls = imageUrls.map((u) => {
-    const raw = String(u);
+    const raw = String(u).trim();
     const isData = raw.startsWith('data:image/');
     const isHttps = raw.startsWith('https://') || raw.startsWith('http://');
-    if (!isData && !isHttps) {
+    const isRelativeLocal = raw.startsWith('/') && !raw.startsWith('//');
+    if (!isData && !isHttps && !isRelativeLocal) {
       securityLog("xss_attempt", { adId, url: raw.slice(0, 50) }, "high");
       throw new Error("URL de imagem inválida");
     }
     const maxLen = isData ? 700 * 1024 : 2000; // dataUrl até 700KB (base64 de 500KB), https 2000
     const url = raw.slice(0, maxLen);
-    if (url.length < 10) throw new Error("URL muito curta");
+    if (url.length < 5) throw new Error("URL muito curta");
     return url;
   });
 
@@ -1917,18 +2053,38 @@ export async function setAdImages(adId: string, imageUrls: string[]): Promise<vo
 
   const sb = getSupabase();
   if (sb) {
-    // Busca URLs antigas para deletar órfãs do Storage (apenas quando substitui slot)
-    let oldUrls: string[] = [];
+    // Busca URLs antigas de ambas fontes (ad_images + ads.images) para limpar apenas slots explicitamente removidos
+    const oldUrlSet = new Set<string>();
+    let previousRows: { image_url: string; ordem: number }[] = [];
     try {
-      const { data: existing } = await sb.from("ad_images").select("image_url").eq("ad_id", adId);
-      oldUrls = (existing ?? []).map((r: any) => r.image_url);
+      const { data: existing } = await sb
+        .from("ad_images")
+        .select("image_url, ordem")
+        .eq("ad_id", adId)
+        .order("ordem", { ascending: true });
+      previousRows = (existing ?? []) as any[];
+      previousRows.forEach((r) => {
+        if (r.image_url) oldUrlSet.add(r.image_url);
+      });
     } catch {}
-    // [FASE 1] Atualiza coluna images[] em ads + tabela ad_images legada para compat
+    try {
+      const { data: adRow } = await sb.from("ads").select("images").eq("id", adId).maybeSingle();
+      if (Array.isArray(adRow?.images)) {
+        adRow.images.forEach((u: any) => {
+          if (typeof u === "string" && u) oldUrlSet.add(u);
+        });
+      }
+    } catch {}
+
+    // [FASE 1] Atualiza coluna images[] em ads + tabela ad_images com rollback se insert falhar
     const { error: updErr } = await sb.from("ads").update({ images: cleanUrls }).eq("id", adId);
     if (updErr) {
       securityLog("validation_failed", { adId, error: updErr.message, action: "setAdImages_images_col" }, "low");
     }
-    await sb.from("ad_images").delete().eq("ad_id", adId);
+
+    const { error: delErr } = await sb.from("ad_images").delete().eq("ad_id", adId);
+    if (delErr) throw new Error("Erro ao atualizar imagens: " + delErr.message);
+
     if (cleanUrls.length > 0) {
       const rows = cleanUrls.map((url, i) => ({
         ad_id: adId,
@@ -1936,16 +2092,30 @@ export async function setAdImages(adId: string, imageUrls: string[]): Promise<vo
         ordem: i,
       }));
       const { error } = await sb.from("ad_images").insert(rows);
-      if (error) throw new Error(error.message);
+      if (error) {
+        // Restaura imagens antigas em ad_images se insert falhar
+        if (previousRows.length > 0) {
+          try {
+            await sb.from("ad_images").insert(
+              previousRows.map((r, i) => ({
+                ad_id: adId,
+                image_url: r.image_url,
+                ordem: r.ordem ?? i,
+              }))
+            );
+          } catch {}
+        }
+        throw new Error(error.message);
+      }
     }
-    // Deleta do Storage apenas URLs que não estão mais na lista (slot substituído/removido)
+
+    // Deleta do Storage apenas URLs que o usuário explicitamente removeu/substituiu
     try {
-      const toDelete = oldUrls.filter(u => !cleanUrls.includes(u));
+      const toDelete = Array.from(oldUrlSet).filter((u) => !cleanUrls.includes(u));
       for (const url of toDelete) {
         const path = storage.extractStoragePathFromUrl(url, "ads");
         if (path) {
           try {
-            // [SEC-FIX] CWE-22: sanitiza e verifica ownership via path (userId extraído do path)
             const safe = storage.sanitizeStoragePath(path);
             await sb.storage.from("ads").remove([safe]);
           } catch {}
@@ -2825,77 +2995,203 @@ export async function saveSiteContent(
 
 // ═══════════════════════════════════════════════════════════
 // PLANOS / IMPULSIONAMENTOS
+// REGRA DE SEGURANÇA: Funções pagas (valor > 0) NUNCA são ativadas
+// gratuitamente pelo cliente. Só ficam 'ativo' após pagamento
+// confirmado (webhook verificado) OU liberação explícita pelo Admin.
 // ═══════════════════════════════════════════════════════════
+export type ActivatePlanResult = {
+  activated: boolean;
+  status: "ativo" | "pendente";
+  subscriptionId: string;
+};
+
 export async function activatePlan(
   userId: string,
   plano: string,
   adId?: string | null
-): Promise<void> {
+): Promise<ActivatePlanResult> {
+  assertValidId(userId, "userId");
+  if (adId) assertValidId(adId, "adId");
+
   const boost = IMPULSIONAMENTOS.find((p) => p.id === plano);
   const isSubscription = ["experimente", "conexao", "expansao"].includes(plano);
-  const valor = boost ? boost.valor : plano === "conexao" ? 49.9 : plano === "expansao" ? 89.9 : 0;
-  const duracaoDias = boost ? boost.duracaoDias : isSubscription ? 30 : 0;
-  const expiresAt =
-    duracaoDias > 0
-      ? new Date(Date.now() + duracaoDias * 864e5).toISOString()
-      : null;
+  if (!boost && !isSubscription) {
+    throw new Error("Plano ou impulsionamento inválido");
+  }
+
+  const valor = boost
+    ? boost.valor
+    : plano === "conexao"
+    ? 49.9
+    : plano === "expansao"
+    ? 89.9
+    : 0;
+  const isFreePlan = valor === 0;
+  const targetAdId = boost && boost.id !== "verificado" ? adId ?? null : null;
 
   const sb = getSupabase();
   if (sb) {
-    const { error } = await sb.from("subscriptions").insert({
-      user_id: userId,
-      ad_id: boost && boost.id !== "verificado" ? adId : null,
-      plano,
-      valor,
-      status: "ativo",
-      expires_at: expiresAt,
-    });
-    if (error) throw new Error(error.message);
+    // Plano gratuito (Experimente) ativa na hora; qualquer item pago cria solicitação PENDENTE
+    const status = isFreePlan ? "ativo" : "pendente";
+    const { data: inserted, error } = await sb
+      .from("subscriptions")
+      .insert({
+        user_id: userId,
+        ad_id: targetAdId,
+        plano,
+        valor,
+        status,
+        expires_at: null,
+      })
+      .select("id")
+      .single();
+    if (error || !inserted) throw new Error(error?.message || "Erro ao registrar plano");
 
-    if (boost?.id === "topo_feed" && adId)
-      await sb.from("ads").update({ topo_feed: true }).eq("id", adId);
-    if (boost?.id === "destaque" && adId)
-      await sb.from("ads").update({ destaque: true }).eq("id", adId);
-    if (boost?.id === "verificado")
-      await sb.rpc("extend_verified_pass"); // 🎫 +30 dias (soma na validade)
+    return {
+      activated: isFreePlan,
+      status,
+      subscriptionId: inserted.id,
+    };
+  }
+
+  // DEMO: também respeita estritamente a regra de pagamento/liberação pelo admin
+  const db = getDemoDB();
+  const status = isFreePlan ? "ativo" : "pendente";
+  const subId = crypto.randomUUID();
+  db.subscriptions.push({
+    id: subId,
+    userId,
+    adId: targetAdId,
+    plano,
+    valor,
+    status,
+    expiresAt: null,
+    createdAt: new Date().toISOString(),
+  });
+
+  saveDemoDB(db);
+  try {
+    const { emitDemoStoreChange } = await import("./demo-store");
+    emitDemoStoreChange({ entity: "subscription", id: userId, action: "create" });
+    emitDemoStoreChange({ entity: "db", action: "save" });
+  } catch {}
+
+  return {
+    activated: isFreePlan,
+    status,
+    subscriptionId: subId,
+  };
+}
+
+/**
+ * ✅ LIBERAÇÃO PELO ADMIN: aprova pagamento/solicitação pendente e ativa
+ * os benefícios pagos (Topo do Feed, Selo Destaque, Selo Verificado, Expansão/Conexão).
+ */
+export async function adminApproveSubscription(subscriptionId: string): Promise<void> {
+  assertValidId(subscriptionId, "subscriptionId");
+
+  const sb = getSupabase();
+  if (sb) {
+    // Tenta RPC atômico SECURITY DEFINER primeiro
+    const { error: rpcErr } = await sb.rpc("admin_approve_subscription", {
+      p_sub_id: subscriptionId,
+    });
+    if (!rpcErr) return;
+
+    // Fallback se a função ainda não foi aplicada no Supabase ao vivo
+    const { data: sub, error: subErr } = await sb
+      .from("subscriptions")
+      .select("id, user_id, plano, ad_id")
+      .eq("id", subscriptionId)
+      .maybeSingle();
+    if (subErr || !sub) throw new Error(subErr?.message || "Solicitação não encontrada");
+
+    const boost = IMPULSIONAMENTOS.find((p) => p.id === sub.plano);
+    const duracaoDias = boost ? boost.duracaoDias : 30;
+    const expiresAt = new Date(Date.now() + duracaoDias * 864e5).toISOString();
+
+    const { error: updErr } = await sb
+      .from("subscriptions")
+      .update({ status: "ativo", expires_at: expiresAt })
+      .eq("id", subscriptionId);
+    if (updErr) throw new Error(updErr.message);
+
+    if (sub.plano === "topo_feed" && sub.ad_id) {
+      await sb
+        .from("ads")
+        .update({
+          topo_feed: true,
+          is_top_feed: true,
+          top_feed_until: expiresAt,
+          boost_type: "topo_feed",
+        })
+        .eq("id", sub.ad_id);
+    } else if (sub.plano === "destaque" && sub.ad_id) {
+      await sb
+        .from("ads")
+        .update({
+          destaque: true,
+          is_featured: true,
+          featured_until: expiresAt,
+          boost_type: "destaque",
+        })
+        .eq("id", sub.ad_id);
+    } else if (sub.plano === "verificado" || sub.plano === "expansao") {
+      const { error: extErr } = await sb.rpc("extend_verified_pass", {
+        p_user_id: sub.user_id,
+      });
+      if (extErr) {
+        const { data: prof } = await sb
+          .from("profiles")
+          .select("verified_until")
+          .eq("id", sub.user_id)
+          .maybeSingle();
+        const base = Math.max(
+          prof?.verified_until ? new Date(prof.verified_until).getTime() : 0,
+          Date.now()
+        );
+        await sb
+          .from("profiles")
+          .update({
+            verificado: true,
+            verified_until: new Date(base + 30 * 864e5).toISOString(),
+          })
+          .eq("id", sub.user_id);
+      }
+    }
     return;
   }
 
-  // DEMO [P0-B] Aplica boost com until explícito e vínculo adId obrigatório
+  // DEMO
   const db = getDemoDB();
-  db.subscriptions.push({
-    id: crypto.randomUUID(),
-    userId,
-    adId: boost && boost.id !== "verificado" ? adId ?? null : null,
-    plano,
-    valor,
-    status: "ativo",
-    expiresAt,
-    createdAt: new Date().toISOString(),
-  });
-  if (boost?.id === "topo_feed" && adId) {
-    const ad = db.ads.find((a) => a.id === adId) as any;
+  const sub = db.subscriptions.find((s) => s.id === subscriptionId);
+  if (!sub) throw new Error("Solicitação não encontrada");
+
+  const boost = IMPULSIONAMENTOS.find((p) => p.id === sub.plano);
+  const duracaoDias = boost ? boost.duracaoDias : 30;
+  const expiresAt = new Date(Date.now() + duracaoDias * 864e5).toISOString();
+
+  sub.status = "ativo";
+  sub.expiresAt = expiresAt;
+
+  if (sub.plano === "topo_feed" && sub.adId) {
+    const ad = db.ads.find((a) => a.id === sub.adId) as any;
     if (ad) {
       ad.topoFeed = true;
       ad.isTopFeed = true;
       ad.topFeedUntil = expiresAt;
       ad.boostType = "top_feed";
-      // Decisão produto: topo do feed também é destaque? Sim, eleva no feed default, mas não necessariamente badge dourado
-      // Para consistência filtro Em Destaque inclui topoFeed, então usuário vê no chip
     }
-  }
-  if (boost?.id === "destaque" && adId) {
-    const ad = db.ads.find((a) => a.id === adId) as any;
+  } else if (sub.plano === "destaque" && sub.adId) {
+    const ad = db.ads.find((a) => a.id === sub.adId) as any;
     if (ad) {
       ad.destaque = true;
       ad.isFeatured = true;
       ad.featuredUntil = expiresAt;
       ad.boostType = "selo_destaque";
-      // Topo do feed também ativo quando destaque? Decisão: não, apenas destaque. Mas filtro Em Destaque pega ambos.
     }
-  }
-  if (boost?.id === "verificado") {
-    const user = db.users.find((u) => u.id === userId);
+  } else if (sub.plano === "verificado" || sub.plano === "expansao") {
+    const user = db.users.find((u) => u.id === sub.userId);
     if (user) {
       const base = Math.max(
         user.verifiedUntil ? new Date(user.verifiedUntil).getTime() : 0,
@@ -2905,17 +3201,31 @@ export async function activatePlan(
       user.verifiedUntil = new Date(base + 30 * 864e5).toISOString();
     }
   }
-  const saved = saveDemoDB(db);
-  if (!saved) {
-    console.warn('[TrocaES·Demo] Quota cheia ao salvar plano, mantendo em memória');
-  }
-  // [REALTIME] Notifica instantaneamente todas as telas (limite card, planos, home) - mesmo se localStorage falhou, cache em memória já tem
+
+  saveDemoDB(db);
   try {
-    const { emitDemoStoreChange } = await import('./demo-store');
-    emitDemoStoreChange({ entity: 'subscription', id: userId, action: 'create' });
-    emitDemoStoreChange({ entity: 'profile', id: userId, action: 'update' });
-    emitDemoStoreChange({ entity: 'db', action: 'save' });
+    const { emitDemoStoreChange } = await import("./demo-store");
+    emitDemoStoreChange({ entity: "subscription", id: sub.userId, action: "update" });
+    emitDemoStoreChange({ entity: "profile", id: sub.userId, action: "update" });
+    emitDemoStoreChange({ entity: "db", action: "save" });
   } catch {}
+}
+
+/** ❌ Recusa/cancela uma solicitação de plano ou impulsionamento */
+export async function adminRejectSubscription(subscriptionId: string): Promise<void> {
+  await updateSubscriptionStatus(subscriptionId, "cancelado");
+}
+
+/** 👑 Admin concede/libera diretamente um plano pago ou impulsionamento para um usuário */
+export async function adminGrantPlan(
+  userId: string,
+  plano: string,
+  adId?: string | null
+): Promise<void> {
+  const req = await activatePlan(userId, plano, adId);
+  if (!req.activated) {
+    await adminApproveSubscription(req.subscriptionId);
+  }
 }
 
 export async function listSubscriptions(userId?: string): Promise<Subscription[]> {
@@ -2947,6 +3257,7 @@ export async function listSubscriptions(userId?: string): Promise<Subscription[]
   const didExpire = expireDemoSubscriptions(db);
   if (didExpire) saveDemoDB(db);
   return db.subscriptions
+    .filter((s) => !userId || s.userId === userId)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map((s) => {
       const user = db.users.find((u) => u.id === s.userId);
@@ -3193,10 +3504,24 @@ export async function listNotifications(
   try {
     const subs = await listSubscriptions(userId);
     for (const s of subs) {
-      if (s.status !== "ativo") continue;
       const created = new Date(s.createdAt).getTime();
       const isRecent = Date.now() - created < 7 * 24 * 60 * 60 * 1000; // 7 dias = unread
       const planoId = s.plano as any;
+
+      if (s.status === "pendente") {
+        out.push({
+          id: `n-sub-pend-${s.id}`,
+          icon: "⏳",
+          titulo: `Solicitação pendente: ${planoId}`,
+          mensagem:
+            "Seu pedido está aguardando confirmação do pagamento ou liberação pelo Administrador para ativar os benefícios.",
+          link: "/planos",
+          unread: isRecent,
+          createdAt: s.createdAt,
+        });
+        continue;
+      }
+      if (s.status !== "ativo") continue;
 
       // Planos de assinatura
       if (planoId === "experimente") {
@@ -3462,7 +3787,7 @@ export async function adminListAds(): Promise<AdminAd[]> {
         status: a.status,
         visualizacoes: a.visualizacoes,
         createdAt: a.createdAt,
-        images: db.adImages.filter((i) => i.adId === a.id).map((i) => i.imageUrl),
+        images: resolveAdImages(a as any, db),
         userName: owner?.nome ?? "Usuário",
         userAvatar: owner?.avatarUrl ?? null,
         userVerificado: !!owner?.verificado,

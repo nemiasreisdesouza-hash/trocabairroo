@@ -40,6 +40,8 @@ import toast from "react-hot-toast";
 import CmsEditor from "@/components/admin/CmsEditor";
 import VerifiedBadge from "@/components/ui/VerifiedBadge";
 import * as backend from "@/lib/backend";
+import { fetchPaymentGatewayStatus } from "@/lib/payment-client";
+import type { PaymentGatewayStatus } from "@/lib/payments";
 import type { AdminAd, AdminReview, Report } from "@/lib/backend";
 import type { UserAd } from "@/lib/backend";
 import type {
@@ -123,6 +125,10 @@ export default function AdminPage() {
   const [bannerMessage, setBannerMessage] = useState("");
   const [bannerType, setBannerType] = useState("info");
   const [bannerSaving, setBannerSaving] = useState(false);
+  const [gatewayStatus, setGatewayStatus] = useState<PaymentGatewayStatus | null>(null);
+  const [grantUserId, setGrantUserId] = useState("");
+  const [grantPlano, setGrantPlano] = useState("conexao");
+  const [grantBusy, setGrantBusy] = useState(false);
 
   // 🗑️ Exclusão de usuário
   const [deleteModal, setDeleteModal] = useState<AuthUser | null>(null);
@@ -131,7 +137,7 @@ export default function AdminPage() {
 
   const fetchAll = useCallback(async () => {
     try {
-      const [s, u, a, t, r, sub, rep, content] = await Promise.all([
+      const [s, u, a, t, r, sub, rep, content, gw] = await Promise.all([
         backend.adminStats(),
         backend.adminListUsers(),
         backend.adminListAds(),
@@ -140,6 +146,7 @@ export default function AdminPage() {
         backend.listSubscriptions(),
         backend.listReports(),
         backend.getSiteContent(),
+        fetchPaymentGatewayStatus(),
       ]);
       setStats(s);
       setUsers(u);
@@ -150,6 +157,7 @@ export default function AdminPage() {
       setReports(rep);
       setBannerMessage(content["global.banner.message"] || "");
       setBannerType(content["global.banner.type"] || "info");
+      setGatewayStatus(gw);
 
       // Security logs
       try {
@@ -269,6 +277,45 @@ export default function AdminPage() {
     }
   };
 
+  const handleApproveSub = async (id: string) => {
+    try {
+      await backend.adminApproveSubscription(id);
+      toast.success("Função paga liberada e ativada com sucesso! ✅");
+      await fetchAll();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Erro ao liberar");
+    }
+  };
+
+  const handleRejectSub = async (id: string) => {
+    try {
+      await backend.adminRejectSubscription(id);
+      setSubs((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, status: "cancelado" } : s))
+      );
+      toast.success("Solicitação recusada");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Erro ao recusar");
+    }
+  };
+
+  const handleAdminGrantPlan = async () => {
+    if (!grantUserId) {
+      toast.error("Selecione um usuário");
+      return;
+    }
+    setGrantBusy(true);
+    try {
+      await backend.adminGrantPlan(grantUserId, grantPlano, null);
+      toast.success("Plano liberado manualmente pelo Admin! ✅");
+      await fetchAll();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Erro ao conceder plano");
+    } finally {
+      setGrantBusy(false);
+    }
+  };
+
   const handleResetDemo = async () => {
     try {
       backend.adminResetDemo();
@@ -382,15 +429,16 @@ export default function AdminPage() {
     });
   }, [ads, adSearch, adStatusFilter]);
 
-  // Financeiro
+  // Financeiro (apenas assinaturas efetivamente ativas/pagas)
   const receitaTotal = useMemo(() => {
-    return subs.filter(s => s.status === "ativo" || s.status === "ativo").reduce((acc, s) => acc + (s.valor || 0), 0);
+    return subs.filter(s => s.status === "ativo").reduce((acc, s) => acc + (s.valor || 0), 0);
   }, [subs]);
   const receitaMes = useMemo(() => {
     const now = new Date();
     const m = now.getMonth();
     const y = now.getFullYear();
     return subs.filter((s) => {
+      if (s.status !== "ativo") return false;
       const d = new Date(s.createdAt);
       return d.getMonth() === m && d.getFullYear() === y;
     }).reduce((acc, s) => acc + (s.valor || 0), 0);
@@ -459,6 +507,11 @@ export default function AdminPage() {
               {tab.id === "denuncias" && reports.filter(r => r.status === "pendente").length > 0 && (
                 <span className="bg-red-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">
                   {reports.filter(r => r.status === "pendente").length}
+                </span>
+              )}
+              {tab.id === "subs" && subs.filter(s => s.status === "pendente").length > 0 && (
+                <span className="bg-amber-500 text-white text-[10px] px-1.5 py-0.5 rounded-full">
+                  {subs.filter(s => s.status === "pendente").length}
                 </span>
               )}
             </button>
@@ -1026,6 +1079,56 @@ export default function AdminPage() {
         {/* ─────────── ASSINATURAS ─────────── */}
         {activeTab === "subs" && (
           <div className="flex flex-col gap-3">
+            {/* Status do método de pagamento */}
+            <div className={`rounded-2xl p-4 border ${
+              gatewayStatus?.gatewayActive
+                ? "bg-green-50 border-green-200"
+                : "bg-amber-50 border-amber-200"
+            }`}>
+              <p className="text-sm font-bold text-gray-900 flex items-center gap-2">
+                <CreditCard className="w-4 h-4" />
+                Método de Pagamento: {gatewayStatus?.providerLabel ?? "Liberação Manual pelo Admin"}
+              </p>
+              <p className="text-xs text-gray-700 mt-1">
+                {gatewayStatus?.gatewayActive
+                  ? gatewayStatus.message
+                  : "Nenhum gateway automático ativo (Mercado Pago / Stripe não configurados). Todas as solicitações pagas ficam como PENDENTE e só ativam quando liberadas por você aqui no Admin."}
+              </p>
+            </div>
+
+            {/* Liberação direta pelo Admin */}
+            <div className="bg-white rounded-2xl p-4 shadow-sm border border-purple-100">
+              <p className="text-xs font-bold text-gray-800 mb-2">
+                🔓 Liberar plano / benefício manualmente para um usuário
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <select
+                  value={grantUserId}
+                  onChange={(e) => setGrantUserId(e.target.value)}
+                  className="flex-1 rounded-xl border border-gray-200 px-3 py-2 text-xs"
+                >
+                  <option value="">Selecione um usuário...</option>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.nome} ({u.email})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={grantPlano}
+                  onChange={(e) => setGrantPlano(e.target.value)}
+                  className="rounded-xl border border-gray-200 px-3 py-2 text-xs"
+                >
+                  <option value="conexao">Plano Conexão (R$ 49,90)</option>
+                  <option value="expansao">Plano Expansão + Verificado (R$ 89,90)</option>
+                  <option value="verificado">Selo Verificado 30d (R$ 29,90)</option>
+                </select>
+                <Button size="sm" onClick={handleAdminGrantPlan} loading={grantBusy}>
+                  Liberar agora
+                </Button>
+              </div>
+            </div>
+
             {subs.length === 0 && (
               <p className="text-center text-gray-500 text-sm py-8">
                 Nenhuma assinatura/impulsionamento ainda
@@ -1062,6 +1165,8 @@ export default function AdminPage() {
                     variant={
                       s.status === "ativo"
                         ? "green"
+                        : s.status === "pendente"
+                        ? "yellow"
                         : s.status === "cancelado"
                         ? "red"
                         : "gray"
@@ -1070,6 +1175,26 @@ export default function AdminPage() {
                     {s.status}
                   </Badge>
                 </div>
+                {s.status === "pendente" && (
+                  <div className="flex gap-2 mt-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => handleApproveSub(s.id)}
+                    >
+                      ✅ Liberar / Aprovar
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => handleRejectSub(s.id)}
+                    >
+                      ❌ Recusar
+                    </Button>
+                  </div>
+                )}
                 {s.status === "ativo" && (
                   <Button
                     variant="outline"

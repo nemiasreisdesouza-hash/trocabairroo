@@ -114,7 +114,7 @@ export default function EditarAnuncioPage({
   };
 
   const handleSubmit = async () => {
-    if (!user) return;
+    if (!user || loading) return;
     if (avaliacaoPendente) {
       toast.error(
         "Este anúncio possui avaliação pendente. Conclua as avaliações antes de qualquer alteração."
@@ -138,7 +138,7 @@ export default function EditarAnuncioPage({
 
       // [P0-FIX] Upload atômico + [FIX-EDITAR] persistência total ao editar (evita foto quebrada)
       // Sempre computa lista final: imagens restantes + novas uploadadas
-      let finalUrls: string[] = [...images.map((i) => i.imageUrl)];
+      const finalUrls: string[] = [...images.map((i) => i.imageUrl)];
       if (newImages.length > 0) {
         for (const img of newImages) {
           const result = await backend.uploadAdImageWithCleanup(img.file, user.id, id);
@@ -149,13 +149,15 @@ export default function EditarAnuncioPage({
         }
       }
       // [FIX] Persiste sempre que houver mudança de imagens (remoção ou adição)
-      // Antes só persistia quando newImages>0 ou quando ficava vazio, deixando remoção parcial sem salvar
       await backend.setAdImages(id, finalUrls);
 
       toast.success("Anúncio atualizado! ✅");
       router.push(`/anuncio/${id}`);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Erro ao atualizar";
+      const raw = err instanceof Error ? err.message : "Erro ao atualizar";
+      const message = raw.toLowerCase().includes("failed to fetch")
+        ? "Falha de conexão ao salvar. Verifique sua internet ou desative bloqueadores (ex: Brave Shields) para o site e tente novamente."
+        : raw;
       toast.error(message);
     } finally {
       setLoading(false);
@@ -269,7 +271,13 @@ export default function EditarAnuncioPage({
                 <img src={img.preview} alt="" className="w-full h-full object-cover" />
                 <button
                   onClick={() =>
-                    setNewImages((prev) => prev.filter((_, j) => j !== i))
+                    setNewImages((prev) => {
+                      const target = prev[i];
+                      if (target?.preview) {
+                        try { URL.revokeObjectURL(target.preview); } catch {}
+                      }
+                      return prev.filter((_, j) => j !== i);
+                    })
                   }
                   className="absolute top-1 right-1 w-5 h-5 bg-red-500 rounded-full flex items-center justify-center"
                 >
@@ -345,7 +353,12 @@ export default function EditarAnuncioPage({
 
         {/* [URGENTE] Só verificados */}
         {(() => {
-          const isVerified = !!(user?.verificado || (user as any)?.isPartner);
+          const isVerified = !!(
+            (user as any)?.isPartner ||
+            (user?.verificado &&
+              (!user?.verifiedUntil ||
+                new Date(user.verifiedUntil).getTime() > Date.now()))
+          );
           return (
             <div className={`rounded-2xl p-4 flex flex-col gap-3 border-2 ${isUrgent ? 'bg-red-50 border-red-300' : 'bg-white border-gray-200'}`}>
               <div className="flex items-center justify-between gap-3">

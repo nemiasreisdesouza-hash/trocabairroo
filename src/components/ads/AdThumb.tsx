@@ -41,13 +41,14 @@ function getCategoryIcon(categoria: string) {
 function isValidUrl(url?: string | null): boolean {
   if (!url || typeof url !== "string") return false;
   const trimmed = url.trim();
-  if (trimmed.length < 10) return false;
+  if (trimmed.length < 5) return false;
   if (trimmed === "undefined" || trimmed === "null") return false;
-  // [SEC-FIX] CWE-79: only allow data:image or https/http
+  // [SEC-FIX] CWE-79: only allow data:image, https/http, or local relative path (/uploads/...)
   return (
     trimmed.startsWith("data:image/") ||
     trimmed.startsWith("https://") ||
-    trimmed.startsWith("http://")
+    trimmed.startsWith("http://") ||
+    (trimmed.startsWith("/") && !trimmed.startsWith("//"))
   );
 }
 

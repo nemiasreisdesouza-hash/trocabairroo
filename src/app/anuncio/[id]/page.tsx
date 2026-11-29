@@ -67,6 +67,7 @@ export default function AdDetailPage({ params }: { params: Promise<{ id: string 
   const { id } = use(params);
   const [ad, setAd] = useState<AdDetail | null>(null);
   const [currentImage, setCurrentImage] = useState(0);
+  const [failedImages, setFailedImages] = useState<Record<number, boolean>>({});
   const [interestLoading, setInterestLoading] = useState(false);
   const [myTrade, setMyTrade] = useState<Trade | null>(null);
   const [currentUrl, setCurrentUrl] = useState("");
@@ -210,13 +211,22 @@ export default function AdDetailPage({ params }: { params: Promise<{ id: string 
       <div className="relative">
         {/* Image Carousel */}
         <div className="relative aspect-[4/3] bg-gray-100">
-          {ad.images && ad.images.length > 0 && (ad.images[currentImage]?.startsWith('data:image/') || ad.images[currentImage]?.startsWith('https://') || ad.images[currentImage]?.startsWith('http://')) ? (
+          {ad.images &&
+          ad.images.length > 0 &&
+          !failedImages[currentImage] &&
+          (ad.images[currentImage]?.startsWith("data:image/") ||
+            ad.images[currentImage]?.startsWith("https://") ||
+            ad.images[currentImage]?.startsWith("http://") ||
+            (ad.images[currentImage]?.startsWith("/") &&
+              !ad.images[currentImage]?.startsWith("//"))) ? (
             <>
               <img
                 src={ad.images[currentImage]}
                 alt={ad.titulo}
                 className="w-full h-full object-cover"
-                onError={(e) => { (e.currentTarget as HTMLImageElement).style.display='none'; }}
+                onError={() =>
+                  setFailedImages((prev) => ({ ...prev, [currentImage]: true }))
+                }
               />
               {ad.images.length > 1 && (
                 <>
