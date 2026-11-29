@@ -702,13 +702,71 @@ export async function login(email: string, senha: string): Promise<AuthUser> {
       securityLog("auth_failed", { email: cleanEmail.slice(0, 3) + "***", reason: error?.message }, "high");
       throw new Error("Email ou senha incorretos");
     }
-    const { data: profile, error: pErr } = await sb
+    const profileCols = `id, nome, email, cpf, avatar_url, avatar_path, bio, uf, cidade, bairro, tipo_perfil,
+      categorias, media_avaliacao, aprovacao, total_avaliacoes,
+      trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, cover_path, role, ativo,
+      created_at, updated_at`;
+    const profileColsFallback = `id, nome, email, cpf, avatar_url, bio, uf, cidade, bairro, tipo_perfil,
+      categorias, media_avaliacao, aprovacao, total_avaliacoes,
+      trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, role, ativo,
+      created_at, updated_at`;
+
+    let { data: profile, error: pErr } = await sb
       .from("profiles")
-      .select("*")
+      .select(profileCols)
       .eq("id", data.user.id)
       .maybeSingle();
-    if (pErr || !profile) throw new Error("Perfil não encontrado");
+
+    if (pErr) {
+      const fb = await sb
+        .from("profiles")
+        .select(profileColsFallback)
+        .eq("id", data.user.id)
+        .maybeSingle();
+      profile = fb.data as any;
+      pErr = fb.error;
+    }
+
+    // Se a conta existe no Auth mas ainda não tem linha em profiles, cria automaticamente
+    if (!pErr && !profile) {
+      const meta = (data.user.user_metadata || {}) as Record<string, any>;
+      await sb
+        .from("profiles")
+        .insert({
+          id: data.user.id,
+          email: data.user.email || cleanEmail,
+          nome:
+            (typeof meta.nome === "string" && meta.nome.trim()) ||
+            cleanEmail.split("@")[0],
+          whatsapp: typeof meta.whatsapp === "string" ? meta.whatsapp : null,
+          cpf: typeof meta.cpf === "string" ? meta.cpf : null,
+          uf: typeof meta.uf === "string" ? meta.uf : "ES",
+          cidade: typeof meta.cidade === "string" ? meta.cidade : "Vitória",
+          bairro: typeof meta.bairro === "string" ? meta.bairro : null,
+          tipo_perfil:
+            typeof meta.tipo_perfil === "string" ? meta.tipo_perfil : "empreendedor",
+          categorias: Array.isArray(meta.categorias) ? meta.categorias : [],
+        })
+        .select("id")
+        .maybeSingle();
+
+      const retry = await sb
+        .from("profiles")
+        .select(profileColsFallback)
+        .eq("id", data.user.id)
+        .maybeSingle();
+      profile = retry.data as any;
+      pErr = retry.error;
+    }
+
+    if (pErr || !profile) {
+      throw new Error(pErr?.message ? `Erro ao carregar perfil: ${pErr.message}` : "Perfil não encontrado");
+    }
     const user = mapProfile(profile);
+    try {
+      const { data: own } = await sb.rpc("get_own_whatsapp");
+      user.whatsapp = (own as string | null) ?? null;
+    } catch { /* noop */ }
     if (!user.ativo)
       throw new Error("Conta suspensa. Entre em contato com o suporte.");
     // [FIX-WAF] Reset estado após login OK - evita acúmulo eterno → 403 intermitente
@@ -3925,11 +3983,30 @@ export async function adminStats(): Promise<AdminStats> {
 export async function adminListUsers(): Promise<AuthUser[]> {
   const sb = getSupabase();
   if (sb) {
-    const { data, error } = await sb
+    let { data, error } = await sb
       .from("profiles")
-      .select("*")
+      .select(
+        `id, nome, email, cpf, avatar_url, avatar_path, bio, uf, cidade, bairro, tipo_perfil,
+         categorias, media_avaliacao, aprovacao, total_avaliacoes,
+         trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, cover_path, role, ativo,
+         created_at, updated_at`
+      )
       .order("created_at", { ascending: false })
       .limit(200);
+    if (error) {
+      const fb = await sb
+        .from("profiles")
+        .select(
+          `id, nome, email, cpf, avatar_url, bio, uf, cidade, bairro, tipo_perfil,
+           categorias, media_avaliacao, aprovacao, total_avaliacoes,
+           trocas_concluidas, verificado, verificado_manual, verified_until, is_partner, cover_url, role, ativo,
+           created_at, updated_at`
+        )
+        .order("created_at", { ascending: false })
+        .limit(200);
+      data = fb.data as any;
+      error = fb.error;
+    }
     if (error) throw new Error(error.message);
     return (data ?? []).map(mapProfile);
   }
