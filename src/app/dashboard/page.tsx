@@ -36,7 +36,7 @@ import type { Trade } from "@/lib/types";
 import type { UserAd } from "@/lib/backend";
 
 export default function DashboardPage() {
-  const { user, logout } = useAuth();
+  const { user, loading: authLoading, logout } = useAuth();
   const router = useRouter();
   const [myAds, setMyAds] = useState<UserAd[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,6 +46,7 @@ export default function DashboardPage() {
   const [tradeCounts, setTradeCounts] = useState({ ativas: 0, concluidas: 0 });
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) {
       router.push("/login");
       return;
@@ -67,7 +68,7 @@ export default function DashboardPage() {
       })
       .catch(() => toast.error("Erro ao carregar dados"))
       .finally(() => setLoading(false));
-  }, [user, router]);
+  }, [user, authLoading, router]);
 
   const handleToggleStatus = async (adId: string, currentStatus: string) => {
     setActionLoading(adId);

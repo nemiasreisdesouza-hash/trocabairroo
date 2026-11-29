@@ -45,7 +45,7 @@ const hora = (iso: string) =>
 
 export default function ChatPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const router = useRouter();
 
   const [trade, setTrade] = useState<Trade | null>(null);
@@ -75,13 +75,14 @@ export default function ChatPage({ params }: { params: Promise<{ id: string }> }
   }, [user, id, router]);
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) {
       router.replace("/login");
       return;
     }
     // eslint-disable-next-line react-hooks/set-state-in-effect
     carregar().finally(() => setLoading(false));
-  }, [user, carregar, router]);
+  }, [user, authLoading, carregar, router]);
 
   // Tempo real (Supabase Realtime ou polling no demo) + marca como lida
   useEffect(() => {

@@ -45,7 +45,7 @@ const statusConfig: Record<
 };
 
 export default function TrocasPage() {
-  const { user } = useAuth();
+  const { user, loading: authLoading } = useAuth();
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<"recebidas" | "enviadas">("recebidas");
   const [trades, setTrades] = useState<Trade[]>([]);
@@ -72,6 +72,7 @@ export default function TrocasPage() {
   }, [user, activeTab]);
 
   useEffect(() => {
+    if (authLoading) return;
     if (!user) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       router.push("/login");
@@ -79,7 +80,7 @@ export default function TrocasPage() {
     }
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchTrades();
-  }, [user, fetchTrades, router]);
+  }, [user, authLoading, fetchTrades, router]);
 
   const handleAction = async (tradeId: string, action: backend.TradeAction) => {
     if (!user) return;
