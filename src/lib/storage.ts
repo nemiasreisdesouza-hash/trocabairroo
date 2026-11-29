@@ -391,15 +391,57 @@ export async function uploadAdImage(
   const rawPath = `${userId}/${adId}/${fileName}`;
   const safePath = sanitizeStoragePath(rawPath);
 
+  const uploadFile =
+    typeof File !== "undefined"
+      ? new File([blob], fileName, { type: contentType })
+      : blob;
+
+  const trySameOriginFallback = async (): Promise<UploadAdImageResult | null> => {
+    try {
+      const { data: sessionData } = await sb.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (!token) return null;
+
+      const form = new FormData();
+      form.append("adId", adId);
+      form.append("file", uploadFile, fileName);
+
+      const res = await fetch("/api/storage/upload-ad-image", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      });
+      const payload = await res.json().catch(() => null);
+      if (res.ok && payload?.success && payload?.url) {
+        return {
+          success: true,
+          url: payload.url,
+          path: payload.path || safePath,
+        };
+      }
+      if (payload?.error) {
+        return { success: false, url: "", path: "", error: payload.error };
+      }
+    } catch {}
+    return null;
+  };
+
   try {
     const { error } = await withSupabaseTimeout(
-      sb.storage.from("ads").upload(safePath, blob, {
+      sb.storage.from("ads").upload(safePath, uploadFile, {
         contentType: contentType,
         upsert: false,
       })
     );
 
     if (error) {
+      const msg = String(error.message || "");
+      // Se falhar por bloqueio de rede/CORS/extensão no browser ("Failed to fetch"), tenta via servidor same-origin
+      if (msg.toLowerCase().includes("failed to fetch") || msg.toLowerCase().includes("network")) {
+        const fb = await trySameOriginFallback();
+        if (fb) return fb;
+      }
+
       securityLog(
         "file_upload_blocked",
         { userId, adId, error: error.message },
@@ -416,11 +458,16 @@ export async function uploadAdImage(
     const { data } = sb.storage.from("ads").getPublicUrl(safePath);
     return { success: true, url: data.publicUrl, path: safePath };
   } catch (err) {
+    const fb = await trySameOriginFallback();
+    if (fb) return fb;
+    const rawMsg = err instanceof Error ? err.message : String(err);
     return {
       success: false,
       url: "",
       path: "",
-      error: String(err),
+      error: rawMsg.toLowerCase().includes("failed to fetch")
+        ? "Erro de rede ao enviar a foto. Verifique sua conexão ou tente novamente."
+        : rawMsg,
     };
   }
 }
