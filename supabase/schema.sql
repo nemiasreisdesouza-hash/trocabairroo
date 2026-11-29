@@ -594,6 +594,9 @@ $cleanup_sched$;
 grant execute on function public.increment_ad_views(uuid) to anon, authenticated;
 grant execute on function public.expire_subscriptions() to anon, authenticated;
 
+-- Remove a versão antiga sem parâmetros (se existir no banco ao vivo) para evitar sobrecarga vulnerável
+drop function if exists public.extend_verified_pass();
+
 -- 🎫 PASSE PRÉ-PAGO (30 dias) — BLOQUEADO contra autoativação gratuita!
 -- Só pode ser chamado pelo servidor (service_role/postgres) após pagamento
 -- confirmado no webhook ou pelo Administrador.
