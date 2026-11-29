@@ -3,9 +3,10 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, CheckCircle2, Zap, Star, Shield, Crown } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Zap, Star, Shield, Crown, CreditCard } from "lucide-react";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
+import PixCopyBox from "@/components/payments/PixCopyBox";
 import { useAuth } from "@/contexts/AuthContext";
 import { IMPULSIONAMENTOS, type Impulsionamento } from "@/lib/constants";
 import * as backend from "@/lib/backend";
@@ -39,6 +40,7 @@ export default function ImpulsionarPage() {
   const [selectedPlan, setSelectedPlan] = useState<Impulsionamento | null>(null);
   const [selectedAd, setSelectedAd] = useState<string>("");
   const [confirmModal, setConfirmModal] = useState(false);
+  const [pendingBoost, setPendingBoost] = useState<{ plan: Impulsionamento; subscriptionId: string } | null>(null);
   const [gatewayStatus, setGatewayStatus] = useState<PaymentGatewayStatus | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -80,12 +82,13 @@ export default function ImpulsionarPage() {
       setConfirmModal(false);
       if (outcome.kind === "activated") {
         toast.success("Impulsionamento ativado com sucesso! 🚀");
+        router.push("/dashboard");
       } else {
+        setPendingBoost({ plan: selectedPlan, subscriptionId: outcome.subscriptionId });
         toast.success(
-          "Solicitação registrada (PENDENTE)! O impulsionamento será liberado após pagamento ou aprovação do Admin."
+          "Solicitação registrada! Copie a chave PIX ou acompanhe em Meus Pagamentos."
         );
       }
-      router.push("/dashboard");
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Erro ao processar";
       toast.error(message);
@@ -220,22 +223,24 @@ export default function ImpulsionarPage() {
           </div>
         )}
 
-        <div className="text-center py-4 px-4 bg-yellow-50 rounded-2xl border border-yellow-200">
+        <div className="text-center py-4 px-4 bg-yellow-50 rounded-2xl border border-yellow-200 flex flex-col items-center gap-1.5">
           <p className="text-sm text-yellow-900 font-semibold">
             {gatewayStatus?.gatewayActive
               ? `💳 Pagamento ativo (${gatewayStatus.providerLabel})`
               : "🔒 Pagamento automático não está ativo"}
           </p>
-          <p className="text-xs text-yellow-800 mt-1">
+          <p className="text-xs text-yellow-800">
             {gatewayStatus?.gatewayActive
               ? "O impulsionamento é ativado automaticamente após confirmação do pagamento."
-              : "Ao solicitar, o pedido fica PENDENTE e só é ativado após pagamento confirmado ou liberação pelo Administrador."}
+              : "Ao solicitar, o pedido fica aguardando pagamento e é ativado após confirmação ou liberação pelo Administrador."}
           </p>
-          {!gatewayStatus?.gatewayActive && gatewayStatus?.pixKey && (
-            <p className="text-xs text-yellow-900 font-bold mt-2">
-              PIX ({gatewayStatus.pixReceiver || "TrocaES"}): {gatewayStatus.pixKey}
-            </p>
-          )}
+          <Link
+            href="/pagamentos"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-purple-700 hover:text-purple-900 mt-1"
+          >
+            <CreditCard className="w-3.5 h-3.5" />
+            Ver status de pagamentos / copiar PIX →
+          </Link>
         </div>
 
         <Button
@@ -263,9 +268,19 @@ export default function ImpulsionarPage() {
             <strong>R$ {selectedPlan?.valor.toFixed(2)}</strong>?
           </p>
           {!gatewayStatus?.gatewayActive && (
-            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
-              ⏳ Como o pagamento online automático não está ativo, o benefício só será ativado após confirmação do pagamento ou liberação pelo Admin.
-            </p>
+            <>
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                ⏳ Como o pagamento online automático não está ativo, o benefício só será ativado após confirmação do pagamento ou liberação pelo Admin.
+              </p>
+              {gatewayStatus?.pixKey && (
+                <PixCopyBox
+                  pixKey={gatewayStatus.pixKey}
+                  pixReceiver={gatewayStatus.pixReceiver}
+                  valor={selectedPlan?.valor}
+                  compact
+                />
+              )}
+            </>
           )}
           <div className="flex gap-3">
             <Button
@@ -277,6 +292,52 @@ export default function ImpulsionarPage() {
             </Button>
             <Button onClick={handleConfirm} loading={loading} className="flex-1">
               Confirmar
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={!!pendingBoost}
+        onClose={() => setPendingBoost(null)}
+        title="Aguardando pagamento ⏳"
+        size="sm"
+      >
+        <div className="flex flex-col gap-4">
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-900 leading-relaxed">
+            Sua solicitação para <strong>{pendingBoost?.plan.nome}</strong> (R${" "}
+            {pendingBoost?.plan.valor.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+            ) foi registrada e está <strong>aguardando pagamento</strong>.
+            <br />
+            <br />
+            Se precisar copiar a chave PIX novamente depois, acesse <strong>Meus Pagamentos</strong>.
+          </div>
+          <PixCopyBox
+            pixKey={gatewayStatus?.pixKey}
+            pixReceiver={gatewayStatus?.pixReceiver}
+            valor={pendingBoost?.plan.valor}
+            referenceId={pendingBoost?.subscriptionId}
+            copyLabel="Copiar chave PIX"
+          />
+          <div className="flex flex-col gap-2">
+            <Button
+              onClick={() => {
+                setPendingBoost(null);
+                router.push("/pagamentos");
+              }}
+              fullWidth
+            >
+              Ir para Meus Pagamentos 💳
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setPendingBoost(null);
+                router.push("/dashboard");
+              }}
+              fullWidth
+            >
+              Ir para o Painel
             </Button>
           </div>
         </div>

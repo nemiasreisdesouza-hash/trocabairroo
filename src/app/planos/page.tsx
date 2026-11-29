@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, Zap } from "lucide-react";
+import { ArrowLeft, Check, Zap, CreditCard } from "lucide-react";
 import Button from "@/components/ui/Button";
 import Modal from "@/components/ui/Modal";
+import PixCopyBox from "@/components/payments/PixCopyBox";
 import { useAuth } from "@/contexts/AuthContext";
 import { PLANOS_ASSINATURA, type PlanoAssinatura } from "@/lib/constants";
 import * as backend from "@/lib/backend";
@@ -18,7 +19,7 @@ export default function PlanosPage() {
   const router = useRouter();
   const [confirmPlano, setConfirmPlano] = useState<PlanoAssinatura | null>(null);
   const [successPlano, setSuccessPlano] = useState<PlanoAssinatura | null>(null);
-  const [pendingPlano, setPendingPlano] = useState<PlanoAssinatura | null>(null);
+  const [pendingPlano, setPendingPlano] = useState<{ plano: PlanoAssinatura; subscriptionId: string } | null>(null);
   const [meuPlano, setMeuPlano] = useState<string>("experimente");
   const [pendingPlanos, setPendingPlanos] = useState<string[]>([]);
   const [gatewayStatus, setGatewayStatus] = useState<PaymentGatewayStatus | null>(null);
@@ -95,7 +96,7 @@ export default function PlanosPage() {
       if (outcome.kind === "activated") {
         setSuccessPlano(planoObj);
       } else {
-        setPendingPlano(planoObj);
+        setPendingPlano({ plano: planoObj, subscriptionId: outcome.subscriptionId });
         toast.success("Solicitação registrada! Aguardando pagamento / liberação do Admin.");
       }
     } catch (err: unknown) {
@@ -240,9 +241,12 @@ export default function PlanosPage() {
                     ✓ Plano atual
                   </div>
                 ) : isPendente ? (
-                  <div className="w-full py-3 rounded-2xl bg-amber-50 border-2 border-amber-200 text-amber-800 font-bold text-center text-sm">
-                    ⏳ Solicitação pendente (aguardando pagamento / liberação do Admin)
-                  </div>
+                  <Link
+                    href="/pagamentos"
+                    className="block w-full py-3 rounded-2xl bg-amber-50 hover:bg-amber-100 border-2 border-amber-200 text-amber-800 font-bold text-center text-sm transition-colors"
+                  >
+                    ⏳ Aguardando pagamento · Ver status e copiar PIX →
+                  </Link>
                 ) : plano.preco === 0 ? (
                   <Link href={user ? "/dashboard" : "/cadastro"} className="block">
                     <Button variant="outline" fullWidth size="lg">
@@ -286,16 +290,25 @@ export default function PlanosPage() {
           </div>
         </Link>
 
-        <div className="bg-white border border-gray-200 rounded-2xl p-4 text-center">
+        <div className="bg-white border border-gray-200 rounded-2xl p-4 text-center flex flex-col items-center gap-2">
           <p className="text-xs font-bold text-gray-700">
             {gatewayStatus?.gatewayActive
               ? `💳 Pagamento online ativo (${gatewayStatus.providerLabel})`
               : "🔒 Pagamento online automático desativado"}
           </p>
-          <p className="text-xs text-gray-500 mt-1">
+          <p className="text-xs text-gray-500">
             {gatewayStatus?.message ??
               "Planos e recursos pagos só são ativados mediante pagamento confirmado ou liberação pelo Administrador."}
           </p>
+          {user && (
+            <Link
+              href="/pagamentos"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-purple-700 hover:text-purple-900 mt-1"
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              Acompanhar meus pagamentos e copiar chave PIX →
+            </Link>
+          )}
         </div>
       </div>
 
@@ -323,12 +336,15 @@ export default function PlanosPage() {
                 ? `💳 Você será redirecionado ao checkout seguro (${gatewayStatus.providerLabel}). O plano ativa automaticamente após a confirmação do pagamento.`
                 : "⏳ Pagamento automático não está ativo. Ao confirmar, sua solicitação ficará como PENDENTE e o plano só será liberado após confirmação do pagamento ou aprovação do Administrador."}
             </p>
-            {!gatewayStatus?.gatewayActive && gatewayStatus?.pixKey && (
-              <p className="text-xs text-amber-900 font-bold mt-2">
-                Chave PIX ({gatewayStatus.pixReceiver || "TrocaES"}): {gatewayStatus.pixKey}
-              </p>
-            )}
           </div>
+          {!gatewayStatus?.gatewayActive && gatewayStatus?.pixKey && (
+            <PixCopyBox
+              pixKey={gatewayStatus.pixKey}
+              pixReceiver={gatewayStatus.pixReceiver}
+              valor={confirmPlano?.preco}
+              compact
+            />
+          )}
           <div className="flex gap-3">
             <Button
               variant="outline"
@@ -348,28 +364,39 @@ export default function PlanosPage() {
       <Modal
         isOpen={!!pendingPlano}
         onClose={() => setPendingPlano(null)}
-        title="Solicitação Pendente ⏳"
+        title="Aguardando pagamento ⏳"
         size="sm"
       >
         <div className="flex flex-col gap-4">
           <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm text-amber-900 leading-relaxed">
-            Sua solicitação para o plano <strong>{pendingPlano?.nome}</strong> (R${" "}
-            {pendingPlano?.preco.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-            ) foi registrada com status <strong>PENDENTE</strong>.
+            Sua solicitação para o plano <strong>{pendingPlano?.plano.nome}</strong> (R${" "}
+            {pendingPlano?.plano.preco.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
+            ) foi registrada e está <strong>aguardando pagamento</strong>.
             <br />
             <br />
-            Os benefícios pagos são liberados somente após confirmação do pagamento ou aprovação do Administrador no painel.
+            Você pode acompanhar o status e copiar a chave PIX novamente quando precisar na área de Pagamentos.
           </div>
-          {gatewayStatus?.pixKey && (
-            <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs text-gray-700">
-              <p className="font-bold mb-1">Dados para PIX:</p>
-              <p>Chave: <strong>{gatewayStatus.pixKey}</strong></p>
-              {gatewayStatus.pixReceiver && <p>Favorecido: {gatewayStatus.pixReceiver}</p>}
-            </div>
-          )}
-          <Button onClick={() => setPendingPlano(null)} fullWidth>
-            Entendi
-          </Button>
+          <PixCopyBox
+            pixKey={gatewayStatus?.pixKey}
+            pixReceiver={gatewayStatus?.pixReceiver}
+            valor={pendingPlano?.plano.preco}
+            referenceId={pendingPlano?.subscriptionId}
+            copyLabel="Copiar chave PIX"
+          />
+          <div className="flex flex-col gap-2">
+            <Button
+              onClick={() => {
+                setPendingPlano(null);
+                router.push("/pagamentos");
+              }}
+              fullWidth
+            >
+              Ir para Meus Pagamentos 💳
+            </Button>
+            <Button variant="outline" onClick={() => setPendingPlano(null)} fullWidth>
+              Fechar
+            </Button>
+          </div>
         </div>
       </Modal>
 

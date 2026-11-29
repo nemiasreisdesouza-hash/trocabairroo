@@ -5,13 +5,7 @@ import { getSupabase, isSupabaseConfigured } from "./supabase";
 import type { PaymentGatewayStatus } from "./payments";
 
 export async function fetchPaymentGatewayStatus(): Promise<PaymentGatewayStatus> {
-  try {
-    const res = await fetch("/api/payments/status", { cache: "no-store" });
-    if (res.ok) {
-      return (await res.json()) as PaymentGatewayStatus;
-    }
-  } catch {}
-  return {
+  let status: PaymentGatewayStatus = {
     gatewayActive: false,
     provider: "none",
     providerLabel: "Liberação Manual pelo Admin",
@@ -22,6 +16,35 @@ export async function fetchPaymentGatewayStatus(): Promise<PaymentGatewayStatus>
     message:
       "Nenhum gateway de pagamento automático está ativo. Solicitações pagas ficam pendentes até confirmação do pagamento ou liberação pelo Administrador.",
   };
+
+  try {
+    const res = await fetch("/api/payments/status", { cache: "no-store" });
+    if (res.ok) {
+      status = (await res.json()) as PaymentGatewayStatus;
+    }
+  } catch {}
+
+  // Em modo demo (localStorage), também lê chave PIX salva pelo Admin em site_content
+  if (!isSupabaseConfigured()) {
+    try {
+      const content = await backend.getSiteContent();
+      const demoPixKey = (content["payment.pix_key"] || "").trim();
+      const demoPixReceiver = (content["payment.pix_receiver"] || "").trim();
+      if (demoPixKey) {
+        status = {
+          ...status,
+          manualPixConfigured: true,
+          pixKey: demoPixKey,
+          pixReceiver: demoPixReceiver || status.pixReceiver || "TrocaES",
+          providerLabel: status.gatewayActive
+            ? status.providerLabel
+            : "PIX Manual + Liberação pelo Admin",
+        };
+      }
+    } catch {}
+  }
+
+  return status;
 }
 
 export type PaidPurchaseOutcome =
@@ -37,7 +60,8 @@ export type PaidPurchaseOutcome =
 export async function requestPaidFeature(
   userId: string,
   plano: string,
-  adId?: string | null
+  adId?: string | null,
+  existingSubscriptionId?: string | null
 ): Promise<PaidPurchaseOutcome> {
   const status = await fetchPaymentGatewayStatus();
 
@@ -53,7 +77,11 @@ export async function requestPaidFeature(
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ plano, adId: adId ?? null }),
+      body: JSON.stringify({
+        plano,
+        adId: adId ?? null,
+        subscriptionId: existingSubscriptionId ?? null,
+      }),
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.checkoutUrl) {

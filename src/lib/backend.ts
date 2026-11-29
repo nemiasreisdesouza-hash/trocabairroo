@@ -3702,13 +3702,25 @@ export async function listNotifications(
       const planoId = s.plano as any;
 
       if (s.status === "pendente") {
+        const nomePlano =
+          planoId === "conexao"
+            ? "Plano Conexão"
+            : planoId === "expansao"
+            ? "Plano Expansão"
+            : planoId === "topo_feed"
+            ? "Topo do Feed"
+            : planoId === "destaque"
+            ? "Selo Destaque"
+            : planoId === "verificado"
+            ? "Profissional Verificado"
+            : String(planoId);
         out.push({
           id: `n-sub-pend-${s.id}`,
           icon: "⏳",
-          titulo: `Solicitação pendente: ${planoId}`,
+          titulo: `Aguardando pagamento: ${nomePlano}`,
           mensagem:
-            "Seu pedido está aguardando confirmação do pagamento ou liberação pelo Administrador para ativar os benefícios.",
-          link: "/planos",
+            "Seu pedido está aguardando confirmação do pagamento ou liberação pelo Administrador. Toque para ver o status e copiar a chave PIX.",
+          link: "/pagamentos",
           unread: isRecent,
           createdAt: s.createdAt,
         });
